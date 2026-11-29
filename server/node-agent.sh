@@ -30,7 +30,9 @@ cert() {
   fi
   if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then ufw allow 80/tcp >/dev/null 2>&1; ufw allow 8443/tcp >/dev/null 2>&1; ufw allow 443/udp >/dev/null 2>&1; fi
   if command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then for p in 80/tcp 8443/tcp 443/udp; do firewall-cmd --permanent --add-port=$p >/dev/null 2>&1; done; firewall-cmd --reload >/dev/null 2>&1; fi
-  if OUT=$(certbot certonly --standalone --preferred-challenges http -d "$d" -n --agree-tos --register-unsafely-without-email --deploy-hook 'systemctl restart xray' 2>&1); then CERR=""; return 0; fi
+  systemctl stop monolit-node-http >/dev/null 2>&1   # порт 80 на время проверки нужен certbot
+  if OUT=$(certbot certonly --standalone --preferred-challenges http -d "$d" -n --agree-tos --register-unsafely-without-email --deploy-hook 'systemctl restart xray' 2>&1); then CERR=""; systemctl start monolit-node-http >/dev/null 2>&1; return 0; fi
+  systemctl start monolit-node-http >/dev/null 2>&1
   CERR=$(printf %s "$OUT" | grep -v '^$' | tail -n 4)
   return 1
 }
@@ -43,7 +45,7 @@ page() {
   command -v python3 >/dev/null || return 0
   mkdir -p "$LIB/www"
   [ -s "$LIB/www/index.html" ] || curl -fsS -m 20 "$MN_URL/page.html" -o "$LIB/www/index.html" || return 0
-  if [ ! -s "$LIB/mirror.py" ] || ! grep -qsF "mirror.py ${MN_URL%/s/_n} " "$u"; then
+  if [ ! -s "$LIB/mirror.py" ] || ! grep -qsF "mirror.py ${MN_URL%/s/_n} " "$u" || ! grep -qs -- '--redirect' "$LIB/mirror.py"; then
     curl -fsS -m 20 "$MN_URL/mirror.py" -o "$DIR/mirror.new" && python3 -c "import ast,sys; ast.parse(open(sys.argv[1]).read())" "$DIR/mirror.new" 2>/dev/null || return 0
     install -m 644 "$DIR/mirror.new" "$LIB/mirror.py"
     cat > "$u" <<UNIT
@@ -63,6 +65,38 @@ UNIT
     systemctl daemon-reload; systemctl enable monolit-node-page >/dev/null 2>&1; systemctl restart monolit-node-page >/dev/null 2>&1
   fi
   [ "$(systemctl is-active monolit-node-page 2>/dev/null)" = active ] && MIRROR=1 || MIRROR=0
+  http80
+}
+
+# Порт 80, как у обычного сайта: перевод на https. Молчащий порт 80 рядом с сайтом на 443 — примета (29.11.2026).
+# Выпуск сертификата (cert) и его продление занимают порт 80 сами: хуки certbot останавливают и возвращают службу
+http80() {
+  local u=/etc/systemd/system/monolit-node-http.service
+  grep -qs -- '--redirect' "$LIB/mirror.py" || return 0
+  if [ ! -f "$u" ]; then
+    cat > "$u" <<UNIT
+[Unit]
+Description=monolit proxy node http
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/env python3 $LIB/mirror.py --redirect 80
+Restart=always
+RestartSec=5
+User=nobody
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    mkdir -p /etc/letsencrypt/renewal-hooks/pre /etc/letsencrypt/renewal-hooks/post
+    printf '#!/bin/sh\nsystemctl stop monolit-node-http\n' > /etc/letsencrypt/renewal-hooks/pre/monolit-node-http
+    printf '#!/bin/sh\nsystemctl start monolit-node-http\n' > /etc/letsencrypt/renewal-hooks/post/monolit-node-http
+    chmod 755 /etc/letsencrypt/renewal-hooks/pre/monolit-node-http /etc/letsencrypt/renewal-hooks/post/monolit-node-http
+    systemctl daemon-reload; systemctl enable monolit-node-http >/dev/null 2>&1
+  fi
+  [ "$(systemctl is-active monolit-node-http 2>/dev/null)" = active ] || systemctl restart monolit-node-http >/dev/null 2>&1
 }
 
 # Базы «какие сайты и адреса российские» нужны, когда нода выпускает российское напрямую. Раз в неделю берём свежие,

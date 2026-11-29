@@ -3,7 +3,7 @@
 // и приносит трафик. Роли у ноды нет: чем она работает, решает подключение в наборе.
 // Подключение: сервер (out, 0 — этот сервер), мост (via, 0 — без моста), протокол. Человек подключается ко входу —
 // мосту, если он есть, иначе к серверу. Вход на этом сервере — Vision, XHTTP или Hysteria2; вход на ноде — Reality,
-// а если ноде задан домен и она выпустила сертификат — ещё Vision (порт 8443) и Hysteria2.
+// и XHTTP внутри того же Reality; а если ноде задан домен и она выпустила сертификат — ещё Vision (порт 8443) и Hysteria2.
 import { createHash, generateKeyPairSync, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { now, token, newUuid, getSetting, userState } from './db.mjs';
@@ -16,12 +16,21 @@ export const LINK = (id) => `mpn-${id}`;                       // клиент �
 export const PROTO = { vision: 'Vision', xhttp: 'XHTTP', hy2: 'Hysteria2', reality: 'Reality', awg: 'AmneziaWG' };
 const LOCAL = ['vision', 'xhttp', 'hy2', 'awg'];               // awg — не вход Xray: отдельный сервер AmneziaWG (awg.mjs)
 const NODE_TLS = ['vision', 'hy2'];                           // входы ноды, которым нужен её домен и сертификат
+const NODE_443 = ['reality', 'xhttp'];                        // входы ноды на её 443 без домена
+// XHTTP на ноде: Reality отдаёт ему своих клиентов, приславших не Vision, а HTTP/2 (fallbacks). Наружу — только 443
+export const XH_SOCK = '/dev/shm/monolit-xh.sock';
+// Соединения XHTTP переиспользуются, как у браузера с сайтом: в Xray 26 по умолчанию одно соединение на запрос
+// (maxConcurrency 1) — та же примета, по которой Vision отличали от сайтов (25–27 соединений против 3, 29.11.2026)
+export const XMUX = { maxConcurrency: '16-32', hMaxRequestTimes: '600-900', hMaxReusableSecs: '1800-3000' };
 const VISION_PORT = 8443;                                      // 443 на ноде занят Reality
 const SEEN = 100;                                              // секунд без отчёта — нода «не на связи»
 // Ключ человека на ноде — свой для каждого подключения: по нему нода понимает, куда его вести
 export const lineUuid = (uuid, lineId) => { const h = sha(`${uuid}:${lineId}`); return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}` };
 // Защита соединения клиента со входом Reality: k — { pub, sid } входа
 export const realityStream = (serverName, fingerprint, k) => ({ network: 'raw', security: 'reality', realitySettings: { serverName, fingerprint, publicKey: k.pub, shortId: k.sid } });
+// XHTTP внутри Reality: k — { pub, sid } входа, path — путь XHTTP на нём
+export const xhttpStream = (serverName, fingerprint, k, path) => ({ ...realityStream(serverName, fingerprint, k), network: 'xhttp', xhttpSettings: { path: '/' + path, mode: 'auto', xmux: XMUX } });
+const xhPath = () => randomBytes(9).toString('base64url').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 10) || 'x' + Date.now().toString(36);
 const cleanHost = (v) => { const d = String(v || '').trim().toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/[/:?#].*$/, ''); return /^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/.test(d) && d.length <= 253 ? d : '' };
 
 // Что видит посторонний, открывший домен ноды в браузере: обычная с виду страница входа
@@ -59,6 +68,8 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
   `);
   if (!db.prepare('PRAGMA table_info(nodes)').all().some((c) => c.name === 'domain')) db.exec("ALTER TABLE nodes ADD COLUMN domain TEXT NOT NULL DEFAULT ''");
   if (!db.prepare('PRAGMA table_info(nodes)').all().some((c) => c.name === 'ru_direct')) db.exec('ALTER TABLE nodes ADD COLUMN ru_direct INTEGER NOT NULL DEFAULT 0');
+  if (!db.prepare('PRAGMA table_info(nodes)').all().some((c) => c.name === 'xhttp_path')) db.exec("ALTER TABLE nodes ADD COLUMN xhttp_path TEXT NOT NULL DEFAULT ''");
+  for (const r of db.prepare("SELECT id FROM nodes WHERE xhttp_path = ''").all()) db.prepare('UPDATE nodes SET xhttp_path = ? WHERE id = ?').run(xhPath(), r.id);
   if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'kit_id')) db.exec('ALTER TABLE users ADD COLUMN kit_id INTEGER NOT NULL DEFAULT 0');
   // Первая версия с наборами: что раньше включалось галочками «Протоколы в подписке», становится набором «Обычный» с теми же названиями
   if (!db.prepare('SELECT 1 FROM kits').get()) {
@@ -89,7 +100,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
     const e = entry(l);
     if (!e) return LOCAL.includes(l.proto) && !!d[l.proto];
     const en = byId(e); if (!joined(en)) return false;
-    if (l.proto !== 'reality' && !(NODE_TLS.includes(l.proto) && tls(en))) return false;
+    if (!NODE_443.includes(l.proto) && !(NODE_TLS.includes(l.proto) && tls(en))) return false;
     return !l.via || (l.out ? joined(byId(l.out)) : !!d.vision);
   }
   const whyNot = (l, d) => {
@@ -97,7 +108,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
     const e = entry(l);
     if (!e) return 'На этом сервере выключен такой вход';
     if (!joined(byId(e))) return 'Нода ещё не подключилась';
-    if (l.proto !== 'reality' && !tls(byId(e))) return !byId(e).domain ? 'У ноды не задан домен' : (J(byId(e).info, {}).xray && !(J(byId(e).info, {}).v >= 2)) ? 'На ноде старый агент: запустите на ней команду для переустановки' : 'Нода ещё не выпустила сертификат';
+    if (!NODE_443.includes(l.proto) && !tls(byId(e))) return !byId(e).domain ? 'У ноды не задан домен' : (J(byId(e).info, {}).xray && !(J(byId(e).info, {}).v >= 2)) ? 'На ноде старый агент: запустите на ней команду для переустановки' : 'Нода ещё не выпустила сертификат';
     return 'Сервер, на который ведёт мост, недоступен';
   };
 
@@ -140,7 +151,10 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
     for (const n of all().filter(joined)) for (const k of linkKeys(n.id, 0)) { const x = exits.byId(k.slice(1, -1)); if (x) add([linkUser(n, k).email], '', { id: x.id, fail: k.endsWith('b') ? 'block' : 'direct', udp: x.udp !== 0 }) }
     return [...g.values()];
   }
-  async function ensureLinks() { for (const c of linkClients()) await xray.addClient('vision', c).catch(() => {}) }
+  async function ensureLinks() {
+    const xh = !!xray.detect().linkXh;
+    for (const c of linkClients()) { await xray.addClient('vision', c).catch(() => {}); if (xh) { const { flow, ...x } = c; await xray.addClient('linkXh', x).catch(() => {}) } }
+  }
 
   // ---------- подписка ----------
   function forUser(u) { const d = detect(); return linesOf(kitOf(u).id).filter((l) => l.enabled && usable(l, d)) }
@@ -163,6 +177,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
           return;
         }
         const v = ob.settings.vnext[0]; v.users[0].id = lineUuid(u.uuid, l.id);
+        if (l.proto === 'xhttp') { v.address = n.addr; v.port = 443; delete v.users[0].flow; ob.streamSettings = xhttpStream(sni(n), srv.fp || 'firefox', n, n.xhttp_path); return }
         if (l.proto === 'vision') { v.address = n.domain; v.port = VISION_PORT; ob.streamSettings.tlsSettings.serverName = n.domain; return }
         v.address = n.addr; v.port = 443;
         ob.streamSettings = realityStream(sni(n), srv.fp || 'firefox', n);
@@ -178,6 +193,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
       if (!e && l.proto === 'awg') { const url = awg.vpnLink(u, l.name); if (url) out.push({ name: l.name, proto: PROTO.awg, url, own: true }); continue }
       if (e && l.proto === 'hy2') push(l, `hysteria2://${encodeURIComponent(lineUuid(u.hy2, l.id))}@${n.domain}:443?sni=${n.domain}&alpn=h3#${name}`);
       else if (e && l.proto === 'vision') push(l, `vless://${lineUuid(u.uuid, l.id)}@${n.domain}:${VISION_PORT}?encryption=none&security=tls&type=tcp&flow=xtls-rprx-vision&sni=${n.domain}&fp=${fp}#${name}`);
+      else if (e && l.proto === 'xhttp') push(l, `vless://${lineUuid(u.uuid, l.id)}@${n.addr}:443?encryption=none&security=reality&type=xhttp&mode=auto&path=%2F${n.xhttp_path}&extra=${encodeURIComponent(JSON.stringify({ xmux: XMUX }))}&sni=${sni(n)}&fp=${fp}&pbk=${n.pub}&sid=${n.sid}#${name}`);
       else if (e) push(l, `vless://${lineUuid(u.uuid, l.id)}@${n.addr}:443?encryption=none&security=reality&type=tcp&flow=xtls-rprx-vision&sni=${sni(n)}&fp=${fp}&pbk=${n.pub}&sid=${n.sid}#${name}`);
       else if (l.proto === 'vision' && srv.reality) push(l, `vless://${lu.uuid}@${d}:${srv.ports.vision}?encryption=none&security=reality&type=tcp&flow=xtls-rprx-vision&sni=${d}&fp=${fp}&pbk=${srv.reality.pub}&sid=${srv.reality.sid}#${name}`);
       else if (l.proto === 'vision') push(l, `vless://${lu.uuid}@${d}:${srv.ports.vision}?encryption=none&security=tls&type=tcp&flow=xtls-rprx-vision&sni=${d}&fp=${fp}#${name}`);
@@ -194,13 +210,14 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
     const lines = linesOn().filter((l) => usable(l, d));
     const mine = lines.filter((l) => entry(l) === n.id), byKit = new Map();
     for (const l of mine) byKit.set(l.kit_id, (byKit.get(l.kit_id) || []).concat(l));
-    const clients = [], vision = [], hy2 = [], route = new Map();   // «сервер назначения|ключ выхода» → почты людей, которых туда вести
+    const clients = [], vision = [], hy2 = [], xh = [], route = new Map();   // «сервер назначения|ключ выхода» → почты людей, которых туда вести
     const groups = new Map(), here = (email, e) => { const k = exits.key(e); (groups.get(k) || groups.set(k, { users: [], exit: e }).get(k)).users.push(email) };
     for (const u of users()) {
       if (userState(u, t) !== 'active') continue;
       for (const l of byKit.get(kitOf(u).id) || []) {
         const email = `mp-${u.id}-${l.id}`;
         if (l.proto === 'hy2') hy2.push({ auth: lineUuid(u.hy2, l.id), email, level: 0 });
+        else if (l.proto === 'xhttp') xh.push({ id: lineUuid(u.uuid, l.id), email, level: 0 });
         else (l.proto === 'vision' ? vision : clients).push({ id: lineUuid(u.uuid, l.id), flow: 'xtls-rprx-vision', email, level: 0 });
         const e = exits.eff(u, l);
         if (l.via === n.id) { const k = `${l.out}|${exits.key(e)}`; route.set(k, (route.get(k) || []).concat(email)) }
@@ -211,7 +228,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
     const from = new Set(lines.filter((l) => l.via && l.out === n.id).map((l) => l.via));
     for (const id of from) { const a = byId(id); if (!joined(a)) continue;
       for (const k of ['', ...linkKeys(a.id, n.id)]) {
-        clients.push({ ...linkUser(a, k), flow: 'xtls-rprx-vision', level: 0 });
+        clients.push({ ...linkUser(a, k), flow: 'xtls-rprx-vision', level: 0 }); xh.push({ ...linkUser(a, k), level: 0 });
         const x = k && exits.byId(k.slice(1, -1)); if (x) here(linkUser(a, k).email, { id: x.id, fail: k.endsWith('b') ? 'block' : 'direct', udp: x.udp !== 0 });
       } }
     const cert = { certificateFile: `/etc/letsencrypt/live/${n.domain}/fullchain.pem`, keyFile: `/etc/letsencrypt/live/${n.domain}/privkey.pem` };
@@ -223,9 +240,12 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
     if (ru) rules.push({ domain: ['geosite:category-ru', 'domain:ru', 'domain:su', 'domain:xn--p1ai'], outboundTag: 'direct' }, { ip: ['geoip:ru'], outboundTag: 'direct' });
     for (const [key, emails] of route) {
       const [to, k] = [Number(key.split('|')[0]), key.split('|')[1]], b = to && byId(to), tag = `to-${to}${k ? '-' + k : ''}`;
-      const user = { id: linkUser(n, k).id, flow: 'xtls-rprx-vision', encryption: 'none' };
+      // к следующему серверу — по XHTTP внутри Reality, если он его принимает: люди моста идут по одному-двум долгим
+      // соединениям, а не по соединению на каждого, как у Vision
+      const user = { id: linkUser(n, k).id, flow: 'xtls-rprx-vision', encryption: 'none' }, { flow, ...xuser } = user;
       outbounds.push(b
-        ? { tag, protocol: 'vless', settings: { vnext: [{ address: b.addr, port: 443, users: [user] }] }, streamSettings: { network: 'raw', security: 'reality', realitySettings: { serverName: sni(b), fingerprint: fp, publicKey: b.pub, shortId: b.sid } } }
+        ? { tag, protocol: 'vless', settings: { vnext: [{ address: b.addr, port: 443, users: [xuser] }] }, streamSettings: xhttpStream(sni(b), fp, b, b.xhttp_path) }
+        : srv.reality && srv.linkXh ? { tag, protocol: 'vless', settings: { vnext: [{ address: srv.domain, port: srv.ports.vision || 443, users: [xuser] }] }, streamSettings: xhttpStream(srv.domain, fp, srv.reality, srv.linkXh) }
         : { tag, protocol: 'vless', settings: { vnext: [{ address: srv.domain, port: srv.ports.vision || 443, users: [user] }] },
           streamSettings: srv.reality ? realityStream(srv.domain, fp, srv.reality) : { network: 'raw', security: 'tls', tlsSettings: { serverName: srv.domain, fingerprint: fp } } });
       rules.push({ user: emails, outboundTag: tag });
@@ -235,15 +255,18 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
       api: { tag: 'api', listen: '127.0.0.1:10085', services: ['HandlerService', 'StatsService'] },
       stats: {},
       policy: { levels: { 0: { statsUserUplink: true, statsUserDownlink: true, statsUserOnline: true } } },
-      inbounds: [{ tag: 'in', listen: '0.0.0.0', port: 443, protocol: 'vless', ...sniff, settings: { clients, decryption: 'none' },
+      inbounds: [{ tag: 'in', listen: '0.0.0.0', port: 443, protocol: 'vless', ...sniff, settings: { clients, decryption: 'none', fallbacks: [{ dest: XH_SOCK }] },
         // с доменом Reality показывает проверяющему собственный сайт ноды: её же вход Vision с настоящим сертификатом
         streamSettings: { network: 'raw', security: 'reality', realitySettings: { dest: tls(n) ? `127.0.0.1:${VISION_PORT}` : `${n.mask}:443`, serverNames: [sni(n)], privateKey: n.priv, shortIds: [n.sid] } } },
+      { tag: 'xh', listen: `${XH_SOCK},0666`, protocol: 'vless', ...sniff, settings: { clients: xh, decryption: 'none' }, streamSettings: { network: 'xhttp', xhttpSettings: { path: '/' + n.xhttp_path } } },
       ...(!tls(n) ? [] : [
-        { tag: 'vision', listen: '0.0.0.0', port: VISION_PORT, protocol: 'vless', ...sniff, settings: { clients: vision, decryption: 'none', fallbacks: [{ dest: 8081 }] },   // не VPN — на страницу-заглушку
+        // Vision наружу (порт 8443) и Hysteria2 (UDP 443) — только когда в наборах есть такие подключения через эту ноду.
+        // Иначе лишние открытые порты рядом с «сайтом» на 443 — примета (29.11.2026). Vision остаётся на 127.0.0.1: это сайт Reality
+        { tag: 'vision', listen: mine.some((l) => l.proto === 'vision') ? '0.0.0.0' : '127.0.0.1', port: VISION_PORT, protocol: 'vless', ...sniff, settings: { clients: vision, decryption: 'none', fallbacks: [{ dest: 8081 }] },   // не VPN — на страницу-заглушку
           streamSettings: { network: 'raw', security: 'tls', tlsSettings: { minVersion: '1.2', alpn: ['http/1.1'], certificates: [cert] } } },
-        { tag: 'hy2', listen: '0.0.0.0', port: 443, protocol: 'hysteria', ...sniff, settings: { version: 2, clients: hy2 },
+        ...(!mine.some((l) => l.proto === 'hy2') ? [] : [{ tag: 'hy2', listen: '0.0.0.0', port: 443, protocol: 'hysteria', ...sniff, settings: { version: 2, clients: hy2 },
           streamSettings: { network: 'hysteria', security: 'tls', tlsSettings: { serverName: n.domain, alpn: ['h3'], certificates: [{ usage: 'encipherment', ...cert }] },
-            hysteriaSettings: { version: 2 }, finalmask: { quicParams: { congestion: 'bbr' } } } }])],
+            hysteriaSettings: { version: 2 }, finalmask: { quicParams: { congestion: 'bbr' } } } }])])],
       outbounds, routing: { domainStrategy: 'AsIs', rules },
     }, [...groups.values()]);
   }
@@ -338,7 +361,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
     if (via && !byId(via)) return { error: 'Нет такой ноды для моста' };
     if (via && via === out) return { error: 'Мост и сервер должны быть разными' };
     const e = via || out, want = b.proto ?? old?.proto;
-    const proto = e ? (NODE_TLS.includes(want) && byId(e).domain ? want : 'reality') : LOCAL.includes(want) ? want : 'vision';
+    const proto = e ? (NODE_TLS.includes(want) && byId(e).domain ? want : want === 'xhttp' ? 'xhttp' : 'reality') : LOCAL.includes(want) ? want : 'vision';
     const nm = (id) => id ? byId(id).name : server().name;
     const name = cleanName(b.name ?? old?.name, 40) || (via ? `${nm(out)} через «${nm(via)}»` : e ? nm(out) : `${nm(0)} ${PROTO[proto]}`);
     const x = exits.pick(b, old); if (x.error) return x;
@@ -356,7 +379,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
       const name = cleanName((await h.readBody(req)).name, 24); if (!name) return bad('Нужно название');
       if (!server().domain) return bad('Сначала задайте домен сервера в разделе «Адрес»');
       const k = newKeys(), tok = token(12);
-      const id = db.prepare('INSERT INTO nodes (name, join_hash, priv, pub, sid, link_uuid, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(name, sha(tok), k.priv, k.pub, k.sid, newUuid(), now()).lastInsertRowid;
+      const id = db.prepare('INSERT INTO nodes (name, join_hash, priv, pub, sid, link_uuid, xhttp_path, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(name, sha(tok), k.priv, k.pub, k.sid, newUuid(), xhPath(), now()).lastInsertRowid;
       return ok({ node: Number(id), command: command(tok) }, false);
     }
     if ((m = /^\/api\/nodes\/(\d+)(\/token)?$/.exec(path))) {
@@ -380,7 +403,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
       }
       if (!m[2] && M === 'DELETE') {
         db.prepare('DELETE FROM kit_lines WHERE out = ? OR via = ?').run(n.id, n.id); db.prepare('DELETE FROM nodes WHERE id = ?').run(n.id); db.prepare('DELETE FROM node_daily WHERE node_id = ?').run(n.id);
-        online.delete(n.id); await xray.removeClient('vision', LINK(n.id)).catch(() => {}); log(`нода «${n.name}» убрана`); return ok();
+        online.delete(n.id); await xray.removeClient('vision', LINK(n.id)).catch(() => {}); await xray.removeClient('linkXh', LINK(n.id)).catch(() => {}); log(`нода «${n.name}» убрана`); return ok();
       }
     }
     // наборы людей разом: { kits: { id человека: id набора } }

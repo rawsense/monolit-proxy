@@ -3,15 +3,17 @@
 # так админка и страницы подписок открываются по адресу ноды, когда адрес основного сервера заблокирован.
 # Основной сервер не ответил — посторонний видит обычную с виду страницу входа из файла.
 #   node-mirror.py https://основной.домен /путь/к/index.html [порт]
+#   node-mirror.py --redirect 80   — порт 80: на https, как обычный сайт (молчащий порт 80 у «сайта» — примета, 29.11.2026)
 import http.client
 import ssl
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
-UP = urlsplit(sys.argv[1])
-PAGE = sys.argv[2]
-PORT = int(sys.argv[3]) if len(sys.argv) > 3 else 8081
+REDIRECT = len(sys.argv) > 1 and sys.argv[1] == '--redirect'
+UP = urlsplit('' if REDIRECT else sys.argv[1])
+PAGE = '' if REDIRECT else sys.argv[2]
+PORT = int(sys.argv[2]) if REDIRECT else int(sys.argv[3]) if len(sys.argv) > 3 else 8081
 MAX_BODY = 64 * 1024 * 1024   # файл бэкапа при восстановлении
 HOP = {'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailers', 'transfer-encoding', 'upgrade', 'content-length', 'host'}
 CTX = ssl.create_default_context()
@@ -21,6 +23,9 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     server_version = 'nginx'
     sys_version = ''
+
+    def version_string(self):   # «nginx», без пробела в конце, как у настоящего
+        return 'nginx'
 
     def log_message(self, *a):
         pass
@@ -82,5 +87,40 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_HEAD = do_POST = do_PATCH = do_PUT = do_DELETE = relay
 
 
+# Ответ как у nginx с «return 301 https://$host$request_uri»
+REDIR_BODY = (b'<html>\r\n<head><title>301 Moved Permanently</title></head>\r\n<body>\r\n'
+              b'<center><h1>301 Moved Permanently</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n')
+BAD_HOST = set('/\\ \r\n')
+
+
+class Redirect(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    server_version = 'nginx'
+    sys_version = ''
+
+    def version_string(self):   # «nginx», без пробела в конце, как у настоящего
+        return 'nginx'
+
+    def log_message(self, *a):
+        pass
+
+    def go(self):
+        host = (self.headers.get('Host') or '').split(':')[0]
+        if not host or BAD_HOST & set(host):
+            self.close_connection = True
+            return
+        self.send_response(301)
+        self.send_header('Content-Type', 'text/html')
+        self.send_header('Content-Length', str(len(REDIR_BODY)))
+        self.send_header('Location', 'https://' + host + (self.path if self.path.startswith('/') else '/'))
+        self.end_headers()
+        if self.command != 'HEAD':
+            self.wfile.write(REDIR_BODY)
+
+    do_GET = do_HEAD = do_POST = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = go
+
+
 if __name__ == '__main__':
+    if REDIRECT:
+        ThreadingHTTPServer(('0.0.0.0', PORT), Redirect).serve_forever()
     ThreadingHTTPServer(('127.0.0.1', PORT), Handler).serve_forever()

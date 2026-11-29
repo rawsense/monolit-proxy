@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { realityGroups, realitySite, SOCK_TLS, scan } from '../server/nginx.mjs';
-import { Xray, OLD_TAG, OLD_SOCK } from '../server/xray.mjs';
+import { Xray, OLD_TAG, OLD_SOCK, LINK_XH_TAG, LINK_XH_SOCK } from '../server/xray.mjs';
 import { openDb, setSetting, getSetting } from '../server/db.mjs';
 import { createExits } from '../server/exits.mjs';
 import { createNodes } from '../server/nodes.mjs';
@@ -87,7 +87,11 @@ test('переключатель: Vision → Reality → Vision, вход воз
   let vi = m.read().inbounds[0];
   // мягкий переход: неделю Reality отдаёт «не своих» прежнему Vision на внутреннем сокете — старые ключи работают
   assert.deepEqual(vi.streamSettings, { network: 'raw', security: 'reality', realitySettings: { dest: OLD_SOCK, xver: 1, serverNames: ['vpn.example.ru'], privateKey: keys.priv, shortIds: [keys.sid] } });
-  assert.equal(vi.settings.fallbacks, undefined);
+  assert.deepEqual(vi.settings.fallbacks, [{ dest: LINK_XH_SOCK }]);   // свои клиенты Reality с HTTP/2 — мосты по XHTTP
+  const lx = m.read().inbounds.find((i) => i.tag === LINK_XH_TAG);
+  assert.equal(lx.listen, LINK_XH_SOCK + ',0666'); assert.equal(lx.streamSettings.network, 'xhttp'); assert.deepEqual(lx.sniffing, was.sniffing);
+  assert.equal(m.xray.detect().xhttp, null);   // вход мостов — не XHTTP для людей
+  assert.equal(m.xray.detect().linkXh.path, getSetting(m.db, 'link_xh_path'));
   let old = m.read().inbounds.find((i) => i.tag === OLD_TAG);
   assert.equal(old.listen, OLD_SOCK + ',0666');
   assert.deepEqual(old.streamSettings, { ...was.streamSettings, rawSettings: { acceptProxyProtocol: true } });   // тот же сертификат, адрес посетителя — строкой PROXY
@@ -121,6 +125,7 @@ test('переключатель: Vision → Reality → Vision, вход воз
   assert.deepEqual(vi.streamSettings, was.streamSettings);
   assert.deepEqual(vi.settings.fallbacks, was.settings.fallbacks);
   assert.equal(m.mgr.reality(), null);
+  assert.equal(m.read().inbounds.some((i) => i.tag === LINK_XH_TAG), false);   // без Reality входа мостов нет
 });
 
 test('переключатель: nginx не принял сайт — Xray не трогаем', async () => {

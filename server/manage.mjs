@@ -7,7 +7,7 @@ import { dirname, join, basename } from 'node:path';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { now, getSetting, setSetting } from './db.mjs';
 import { SOCK_TLS } from './nginx.mjs';
-import { hyMasq, OLD_TAG, OLD_SOCK } from './xray.mjs';
+import { hyMasq, OLD_TAG, OLD_SOCK, LINK_XH_TAG, LINK_XH_SOCK } from './xray.mjs';
 const HY2_TAG = 'Hysteria2';   // свой вход Hysteria2, как его называет установка
 import * as warpApi from './warp.mjs';
 
@@ -186,6 +186,16 @@ export function createManager({ db, xray, queue, activeUsers, log, onRestart }) 
         settings: { clients: [], decryption: 'none', fallbacks: structuredClone(s.stash.tls.fallbacks) },
         streamSettings: { ...structuredClone(s.stash.tls.streamSettings), rawSettings: { acceptProxyProtocol: true } },
         ...(vi.sniffing ? { sniffing: structuredClone(vi.sniffing) } : {}) });
+    }
+    // Мосты при Reality ходят сюда по XHTTP: клиент Reality прислал не Vision, а HTTP/2 — Xray отдаёт его внутреннему
+    // входу XHTTP (fallbacks). Посторонние, не прошедшие проверку Reality, по-прежнему видят сайт nginx
+    cfg.inbounds = cfg.inbounds.filter((i) => i.tag !== LINK_XH_TAG);
+    if (vi?.streamSettings?.security === 'reality') {
+      let path = getSetting(db, 'link_xh_path', '');
+      if (!path) { path = randomBytes(9).toString('base64url').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 10) || 'l' + Date.now().toString(36); setSetting(db, 'link_xh_path', path) }
+      vi.settings = { ...vi.settings, fallbacks: [{ dest: LINK_XH_SOCK }] };
+      cfg.inbounds.push({ tag: LINK_XH_TAG, listen: LINK_XH_SOCK + ',0666', protocol: 'vless', settings: { clients: [], decryption: 'none' },
+        streamSettings: { network: 'xhttp', xhttpSettings: { path: '/' + path } }, ...(vi.sniffing ? { sniffing: structuredClone(vi.sniffing) } : {}) });
     }
     // SOCKS5
     cfg.inbounds = cfg.inbounds.filter((i) => !isSocks(i) && i.tag !== 'mp-probe');

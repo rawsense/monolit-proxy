@@ -14,6 +14,9 @@ export const OLD_TAG = 'mp-vision-old', OLD_SOCK = '/dev/shm/monolit-old.sock';
 // Без неё Xray отвечал своей заглушкой «404 page not found» — готовая примета Hysteria2. Запрос приходит в админку
 // мимо nginx, поэтому с пометкой /_h3 в начале пути: по ней админка не верит заголовку X-Real-IP (main.mjs)
 export const H3_MARK = '/_h3';
+// Вход XHTTP для мостов: внутри Reality основного входа, на внутреннем сокете. Мост ведёт людей по одному-двум
+// долгим соединениям HTTP/2, а не по соединению на каждое, как Vision (по числу соединений Vision отличали от сайтов, 29.11.2026)
+export const LINK_XH_TAG = 'mp-link-xh', LINK_XH_SOCK = '/dev/shm/monolit-link-xh.sock';
 export const hyMasq = (port) => ({ type: 'proxy', url: `http://127.0.0.1:${port}${H3_MARK}`, rewriteHost: false });
 // mp-N — люди, mpn-N — ноды (ходят сюда за людей, пришедших по мосту)
 // mp-N-x<выход><d|b> — тот же человек на подключении с выходом через прокси (exits.mjs), mpn-N-x… — нода с такими людьми
@@ -30,6 +33,7 @@ export class Xray {
     out.visionOld = (cfg.inbounds || []).some(i => i.tag === OLD_TAG);   // идёт мягкий переход на Reality
     for (const i of cfg.inbounds || []) {
       if (i.tag === OLD_TAG) continue;   // переходный вход — не «основной вход Vision»
+      if (i.tag === LINK_XH_TAG) { out.linkXh = { tag: i.tag, listen: i.listen, path: (i.streamSettings?.xhttpSettings?.path || '').replace(/^\//, '') }; continue }
       const ss = i.streamSettings || {};
       // основной вход: Vision с сертификатом в самом Xray или Reality (тогда сертификат отдаёт nginx) — для людей это одно подключение
       if (i.protocol === 'vless' && (ss.network === 'raw' || ss.network === 'tcp' || !ss.network) && (ss.security === 'tls' || (ss.security === 'reality' && i.tag === MAIN_TAG)) && !out.vision)
@@ -72,6 +76,8 @@ export class Xray {
       const old = k === 'vision' && cfg.inbounds.find(i => i.tag === OLD_TAG);
       if (old) { old.settings ||= {}; old.settings.clients = structuredClone(ib.settings.clients) }
     }
+    const lx = (cfg.inbounds || []).find(i => i.tag === LINK_XH_TAG);
+    if (lx && this.linkClients) { lx.settings ||= {}; lx.settings.clients = (lx.settings.clients || []).filter(c => !isOurs(c)).concat(this.linkClients().map(({ flow, ...c }) => c)) }
     return this.extra ? this.extra(cfg) : cfg;   // выходы через прокси (exits.mjs)
   }
 
