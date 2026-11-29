@@ -864,18 +864,20 @@ function subscription(req, res, tok, mode) {
   const st = userState(u), ctx = { user: u, server: serverCtx() }, tpl = activeTpl();
   const ua = req.headers['user-agent'] || '';
   const browser = mode === 'auto' && /mozilla/i.test(ua) && (req.headers.accept || '').includes('text/html') && !CLIENT_UA.test(ua);
-  const info = { name: u.name, server: ctx.server.name, state: st, used: u.up + u.down, limit: u.limit_bytes, expire: u.expire_at, url: subUrl(u), support: getSetting(db, 'support_url'), configs: st === 'active' ? nodes.links(u, ctx.server) : [] };
+  // набор может назвать подписку по-своему и дать свою ссылку поддержки; нет — имя сервера и общая ссылка
+  const kit = nodes.kitOf(u), title = kit.title || ctx.server.name, support = kit.support_url || getSetting(db, 'support_url');
+  const info = { name: u.name, server: ctx.server.name, state: st, used: u.up + u.down, limit: u.limit_bytes, expire: u.expire_at, url: subUrl(u), support, configs: st === 'active' ? nodes.links(u, ctx.server) : [] };
   if (browser) {
     const page = readFileSync(join(UI, 'sub.html'), 'utf8').replace('"__SUB__"', JSON.stringify(info).replace(/</g, '\\u003c'));
     return send(res, 200, page, { 'content-type': MIME['.html'], 'x-robots-tag': 'noindex', 'referrer-policy': 'no-referrer' });
   }
   db.prepare('UPDATE users SET last_sub = ? WHERE id = ?').run(now(), u.id);
   const headers = {
-    'profile-title': 'base64:' + b64(nodes.kitOf(u).name || ctx.server.name),   // в приложении подписка называется по набору подключений
+    'profile-title': 'base64:' + b64(title),
     'profile-update-interval': getSetting(db, 'update_hours', '12'),
     'subscription-userinfo': `upload=${u.up};download=${u.down};total=${u.limit_bytes};expire=${u.expire_at}`,
     'profile-web-page-url': subUrl(u),
-    ...(getSetting(db, 'support_url') ? { 'support-url': getSetting(db, 'support_url') } : {}),
+    ...(support ? { 'support-url': support } : {}),
     ...(st !== 'active' ? { announce: 'base64:' + b64({ off: 'Доступ отключён', expired: 'Срок подписки закончился', limit: 'Трафик по подписке закончился', devices: 'Подключено больше устройств, чем разрешено. Доступ вернётся через 10 минут' }[st]) } : {}),
   };
   const asLinks = mode === 'links' || (mode === 'auto' && /v2rayn\b|nekobox|throne|shadowrocket/i.test(ua) && !/v2rayng/i.test(ua));

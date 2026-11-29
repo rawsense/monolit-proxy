@@ -59,3 +59,17 @@ test('человек только на входах из своего набор
   const emails = out.inbounds[0].settings.clients.map((c) => c.email).sort();
   assert.deepEqual(emails, ['mp-' + a, 'someone']);
 });
+
+test('набор: отображаемое имя и ссылка поддержки сохраняются и видны в админке, пустые — пусто', async () => {
+  const db = openDb(':memory:'); const nodes = setup(db);
+  const id = db.prepare('SELECT id FROM kits').get().id, out = [];
+  const h = (b) => ({ readBody: async () => b, json: (res, code, o) => out.push([code, o]), state: () => nodes.state(), sync: async () => {} });
+  await nodes.api({ method: 'PATCH' }, {}, `/api/kits/${id}`, h({ title: '  MonolitVPN  ', support_url: 'https://t.me/support' }));
+  assert.equal(out.at(-1)[0], 200);
+  let k = nodes.state().kits.find((x) => x.id === id);
+  assert.equal(k.title, 'MonolitVPN'); assert.equal(k.support_url, 'https://t.me/support'); assert.equal(k.name, 'Обычный');
+  assert.equal(nodes.kitOf({ kit_id: id }).title, 'MonolitVPN');
+  await nodes.api({ method: 'PATCH' }, {}, `/api/kits/${id}`, h({ title: '', support_url: '' }));
+  k = nodes.state().kits.find((x) => x.id === id);
+  assert.equal(k.title, ''); assert.equal(k.support_url, '');
+});

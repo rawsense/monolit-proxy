@@ -70,6 +70,9 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
   if (!db.prepare('PRAGMA table_info(nodes)').all().some((c) => c.name === 'ru_direct')) db.exec('ALTER TABLE nodes ADD COLUMN ru_direct INTEGER NOT NULL DEFAULT 0');
   if (!db.prepare('PRAGMA table_info(nodes)').all().some((c) => c.name === 'xhttp_path')) db.exec("ALTER TABLE nodes ADD COLUMN xhttp_path TEXT NOT NULL DEFAULT ''");
   for (const r of db.prepare("SELECT id FROM nodes WHERE xhttp_path = ''").all()) db.prepare('UPDATE nodes SET xhttp_path = ? WHERE id = ?').run(xhPath(), r.id);
+  // как подписка называется в приложениях и куда ведёт кнопка «Поддержка»: пусто — имя сервера и общая ссылка
+  if (!db.prepare('PRAGMA table_info(kits)').all().some((c) => c.name === 'title')) db.exec("ALTER TABLE kits ADD COLUMN title TEXT NOT NULL DEFAULT ''");
+  if (!db.prepare('PRAGMA table_info(kits)').all().some((c) => c.name === 'support_url')) db.exec("ALTER TABLE kits ADD COLUMN support_url TEXT NOT NULL DEFAULT ''");
   if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'kit_id')) db.exec('ALTER TABLE users ADD COLUMN kit_id INTEGER NOT NULL DEFAULT 0');
   // Первая версия с наборами: что раньше включалось галочками «Протоколы в подписке», становится набором «Обычный» с теми же названиями
   if (!db.prepare('SELECT 1 FROM kits').get()) {
@@ -347,7 +350,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
       nodes: all().map((n) => { const i = J(n.info, {}), on = online.get(n.id);
         return { id: n.id, name: n.name, addr: n.addr, mask: n.mask, domain: n.domain, ru_direct: !!n.ru_direct, tls: tls(n), cert_err: n.domain && !tls(n) ? i.cert_err || '' : '', old_agent: joined(n) && !!n.seen_at && !!i.xray && !(i.v >= 2), joined: joined(n), waiting: !!n.join_hash, seen: n.seen_at, up: joined(n) && t - n.seen_at < SEEN, xray: i.xray || '', load: i.load || '', xray_ok: i.active !== false, err: i.err || '',
           online: on && t - on.at < SEEN ? Object.keys(on.ips).length : 0, day: dayBytes(n.id) } }),
-      kits: kits().map((k) => ({ id: k.id, name: k.name, is_default: k.id === def.id, users: count.filter((c) => c.kit_id === k.id || (k.id === def.id && !kits().some((x) => x.id === c.kit_id))).reduce((s, c) => s + c.n, 0),
+      kits: kits().map((k) => ({ id: k.id, name: k.name, title: k.title, support_url: k.support_url, is_default: k.id === def.id, users: count.filter((c) => c.kit_id === k.id || (k.id === def.id && !kits().some((x) => x.id === c.kit_id))).reduce((s, c) => s + c.n, 0),
         lines: linesOf(k.id).map((l) => ({ id: l.id, name: l.name, out: l.out, via: l.via, proto: l.proto, on: !!l.enabled, exit: l.exit_id, exit_fail: l.exit_fail, problem: whyNot(l, d) })) })),
       online: o,
     };
@@ -421,6 +424,8 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
       if (!m[2] && M === 'PATCH') {
         const b = await h.readBody(req);
         if (b.name !== undefined) db.prepare('UPDATE kits SET name = ? WHERE id = ?').run(cleanName(b.name, 24) || k.name, k.id);
+        if (b.title !== undefined) db.prepare('UPDATE kits SET title = ? WHERE id = ?').run(cleanName(b.title, 40), k.id);
+        if (b.support_url !== undefined) db.prepare('UPDATE kits SET support_url = ? WHERE id = ?').run(cleanName(b.support_url, 200), k.id);
         if (b.is_default) { db.exec('UPDATE kits SET is_default = 0'); db.prepare('UPDATE kits SET is_default = 1 WHERE id = ?').run(k.id) }
         return ok();
       }

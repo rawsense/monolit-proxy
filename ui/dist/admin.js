@@ -5827,7 +5827,7 @@ var qrcode = function() {
       if (m[2] === '/lines') k.lines.push({ id: ++demoId, ...line(b) })
       else if (m[2] === '/order') k.lines.sort((x, y) => b.ids.indexOf(x.id) - b.ids.indexOf(y.id))
       else if (m[2] === '/users') { const def = s.kits.find((x) => x.is_default).id; s.users.forEach((u) => { if (b.ids.includes(u.id)) u.kit = k.id; else if (u.kit === k.id && k.id !== def) u.kit = def }) }
-      else if (method === 'PATCH') { if (b.name) k.name = b.name; if (b.is_default) s.kits.forEach((x) => { x.is_default = x === k }) }
+      else if (method === 'PATCH') { if (b.name) k.name = b.name; if (b.title !== undefined) k.title = b.title; if (b.support_url !== undefined) k.support_url = b.support_url; if (b.is_default) s.kits.forEach((x) => { x.is_default = x === k }) }
       else { if (k.is_default) throw new Error('Этот набор получают новые люди. Сначала назначьте другой'); const def = s.kits.find((x) => x.is_default).id; s.users.forEach((u) => { if (u.kit === k.id) u.kit = def }); s.kits = s.kits.filter((x) => x !== k) }
     } else if ((m = /^api\/lines\/(\d+)$/.exec(path))) {
       for (const k of s.kits) { const i = k.lines.findIndex((l) => l.id === Number(m[1])); if (i < 0) continue; if (method === 'DELETE') k.lines.splice(i, 1); else k.lines[i] = line(b, k.lines[i]) }
@@ -5982,6 +5982,8 @@ var qrcode = function() {
     if (!dragging) put($('ln-list'), k.lines.map(lineRow).join('')) && window.initLayers?.($('ln-list'))
     $('ln-list').hidden = !k.lines.length; $('ln-empty').hidden = !!k.lines.length
     if (document.activeElement !== $('kit-name')) $('kit-name').value = k.name
+    if (document.activeElement !== $('kit-title')) $('kit-title').value = k.title || ''
+    if (document.activeElement !== $('kit-support')) $('kit-support').value = k.support_url || ''
     $('kit-def').checked = k.is_default; $('kit-def').disabled = k.is_default
     const mine = s.users.filter((u) => u.kit === k.id)
     put($('kit-avs'), mine.slice(0, 3).map((u) => `<span class="avatar avatar-md" data-hue="${u.id % 6 + 1}">${esc(u.name.trim()[0]?.toUpperCase() || '?')}</span>`).join('') + (mine.length > 3 ? `<span class="avatar avatar-md avatar-more">+${mine.length - 3}</span>` : '') || '<span class="mp-note">Никого</span>')
@@ -5997,6 +5999,8 @@ var qrcode = function() {
     busy(e.target.querySelector('[type=submit]'), async () => { try { const r = await call('POST', 'api/kits', { name }); kitId = r.kit; $('kit-dlg').close(); paintSubs() } catch (err) { fail(err) } })
   })
   $('kit-name').addEventListener('change', async (e) => { const v = e.target.value.trim(); if (!v) { e.target.value = kit().name; return } try { await call('PATCH', 'api/kits/' + kitId, { name: v }) } catch (err) { fail(err) } })
+  for (const [id, key] of [['kit-title', 'title'], ['kit-support', 'support_url']])
+    $(id).addEventListener('change', async (e) => { const v = e.target.value.trim(); e.target.value = v; try { await call('PATCH', 'api/kits/' + kitId, { [key]: v }) } catch (err) { fail(err) } })
   $('kit-def').addEventListener('change', async (e) => { if (!e.target.checked) return; try { await call('PATCH', 'api/kits/' + kitId, { is_default: true }) } catch (err) { e.target.checked = false; fail(err) } })
   $('kit-del').addEventListener('click', async () => {
     const k = kit(), def = S().kits.find((x) => x.is_default)
