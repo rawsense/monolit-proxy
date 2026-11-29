@@ -12,6 +12,7 @@ import { createNodes } from './nodes.mjs';
 import { createAwg } from './awg.mjs';
 import { createExits, parseProxy, checkProxy, flagOf } from './exits.mjs';
 import { createCf } from './cf.mjs';
+import { createClientLog, POST_MAX as CLOG_POST_MAX } from './clientlog.mjs';
 
 const env = (k, d) => process.env[k] ?? d;
 const DATA = env('MP_DATA', '/data');
@@ -842,6 +843,18 @@ async function adminApi(req, res, path) {
 const CLIENT_UA = /happ|incy|v2ray|streisand|hiddify|clash|mihomo|sing-?box|shadowrocket|foxray|karing|nekobox|throne|xray|v2box|v2rayng|okhttp|dart|cfnetwork/i;
 const b64 = s => Buffer.from(s, 'utf8').toString('base64');
 
+// журнал клиента (clientlog.mjs): monolit client шлёт новые строки своего журнала под ключом подписки
+const clog = createClientLog({ dir: join(DATA, 'clientlog') });
+async function clientLogPost(req, res, tok) {
+  const u = db.prepare('SELECT id, name FROM users WHERE token = ?').get(tok);
+  if (!u) { req.resume(); return send(res, 404, 'not found'); }
+  let raw;
+  try { raw = await readRaw(req, CLOG_POST_MAX); } catch { return send(res, 413, ''); }
+  const h = req.headers;
+  const r = clog.add(u, Buffer.from(raw).toString('utf8'), { hwid: h['x-hwid'], os: h['x-device-os'], osVer: h['x-ver-os'], model: h['x-device-model'], ua: h['user-agent'], ip: ipOf(req) });
+  return send(res, r === 'busy' ? 429 : 204, '');
+}
+
 function subscription(req, res, tok, mode) {
   const u = db.prepare('SELECT * FROM users WHERE token = ?').get(tok);
   if (!u) return send(res, 404, 'not found');
@@ -875,6 +888,7 @@ const http = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x'), p = decodeURIComponent(url.pathname);
     let m;
     if ((m = /^\/s\/([A-Za-z0-9_-]{10,40})(?:\/(json|links))?$/.exec(p)) && req.method === 'GET') return subscription(req, res, m[1], m[2] || 'auto');
+    if ((m = /^\/s\/([A-Za-z0-9_-]{10,40})\/log$/.exec(p)) && req.method === 'POST') return await clientLogPost(req, res, m[1]);
     if (p.startsWith('/s/_n/')) return await nodes.http(req, res, p.slice(6), { send, readRaw, ipOf, changed: () => { queueSync({ full: true }) } });
     if (p.startsWith('/s/_/')) return staticFile(res, p.slice(5));
     if (p === ADMIN) return send(res, 301, '', { location: ADMIN + '/' });
