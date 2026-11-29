@@ -340,3 +340,18 @@ test('маршрут с сайтами, адресами и портами: у �
   assert.equal(tags.length, 3);
   assert.equal(new Set(tags).size, 3);   // одинаковые имена Xray не принимает: «duplicate ruleTag»
 });
+
+test('обновление до 1.11: при запуске Reality получает вход мостов, не дожидаясь правки настроек', async () => {
+  const m = await manager('bare');
+  await m.wait(await m.mgr.proto.set({ reality: true }));
+  // конфиг, каким его оставила 1.10: Reality без входа мостов
+  const c = m.read(); c.inbounds = c.inbounds.filter((i) => i.tag !== LINK_XH_TAG); delete c.inbounds[0].settings.fallbacks;
+  writeFileSync(m.cfgFile, JSON.stringify(c, null, 2));
+  setSetting(m.db, 'apply_sig', 'bare|sig'); setSetting(m.db, 'managed', '1'); process.env.MP_APPLY_SIG = 'bare|sig';
+  const again = m.createManager({ db: m.db, xray: m.xray, queue: m.queue, log: () => {}, activeUsers: () => [] });
+  await again.start();
+  for (let i = 0; i < 100 && again.server.job().running; i++) await new Promise((x) => setTimeout(x, 50));
+  assert.ok(m.read().inbounds.some((i) => i.tag === LINK_XH_TAG));
+  assert.deepEqual(m.read().inbounds[0].settings.fallbacks, [{ dest: LINK_XH_SOCK }]);
+  delete process.env.MP_APPLY_SIG;
+});

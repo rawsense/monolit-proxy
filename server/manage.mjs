@@ -525,8 +525,12 @@ export function createManager({ db, xray, queue, activeUsers, log, onRestart }) 
     } else {
       // обновление: у Hysteria2 ещё нет маскировки — дописать сейчас, не ждать первой правки в админке
       const hy = (c) => (c.inbounds || []).filter((i) => i.protocol === 'hysteria').map((i) => i.streamSettings?.hysteriaSettings?.masquerade?.url || '').join();
-      const cfg = xray.read();
-      if (hy(cfg) !== hy(build(cfg, snapshot()))) { const r = await apply('Маскировка Hysteria2', null, { history: false }); if (!r.ok) log('маскировка Hysteria2 не применилась:', r.error) }
+      // и новые входы версии (вход мостов mp-link-xh в 1.11): без этого они появлялись только после первой правки настроек
+      const tags = (c) => (c.inbounds || []).map((i) => i.tag).sort().join();
+      const cfg = xray.read(), want = build(cfg, snapshot());
+      if (hy(cfg) !== hy(want) || tags(cfg) !== tags(want)) {
+        const r = await apply('Обновление: входы Xray', null, { history: false }); if (!r.ok) log('входы после обновления не применились:', r.error);
+      }
     }
   }
 
