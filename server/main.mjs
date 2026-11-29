@@ -54,7 +54,6 @@ const log = (...a) => console.log(new Date().toISOString(), ...a);
 const TZ = (() => { try { new Intl.DateTimeFormat('en-CA', { timeZone: env('MP_TZ', 'UTC') }); return env('MP_TZ', 'UTC'); } catch { return 'UTC'; } })();
 const DAYF = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' });
 const dayOf = t => DAYF.format(new Date(t * 1000));
-const kindsOn = () => nodes.kindsOn();   // входы этого сервера, которые есть в наборах подключений
 const serverCtx = () => {
   const d = xray.detect();
   return { name: getSetting(db, 'server_name'), domain: getSetting(db, 'domain'), fp: getSetting(db, 'fp', 'firefox'), xhttpPath: d.xhttp?.path || '', ports: { vision: d.vision?.port, hy2: d.hy2?.port, xhttp: 443 },
@@ -71,6 +70,8 @@ exits.migrate();
 xray.linkClients = nodes.linkClients;
 // у подключения с выходом свой ключ человека: mp-N-x<выход><d|b>
 xray.userKeys = nodes.userKeys;
+// человек только на тех входах этого сервера, что есть в его наборе
+xray.userKinds = nodes.userKinds;
 xray.allKeys = () => exits.all().flatMap(x => [`x${x.id}d`, `x${x.id}b`]);
 // Выходы через прокси: в каждый конфиг, который пишет админка, — свои выходы, балансировщики и правила
 xray.extra = cfg => exits.parts(cfg, nodes.exitGroups(xray.detect(cfg)), {
@@ -172,15 +173,17 @@ async function sync({ full = false } = {}) {
     for (const [id, ips] of Object.entries(nodes.onlineMap())) Object.assign(online[id] ||= {}, ips);   // кто подключён через ноды
     for (const [id, ips] of Object.entries(awgOnline)) Object.assign(online[id] ||= {}, ips);           // и через AmneziaWG
     checkDevices(t);
-    const kinds = kindsOn(), all = users(), want = new Set(all.filter(u => userState(u, t) === 'active').map(u => u.id));
+    const all = users(), KINDS = ['vision', 'hy2', 'xhttp'], want = new Set(all.filter(u => userState(u, t) === 'active').map(u => u.id));
     const was = applied || new Set();
     if (full || !applied) {
-      for (const u of all) if (want.has(u.id)) await xray.addUser(u, kinds).catch(() => {});   // уже есть — Xray ответит ошибкой, это нормально
+      for (const u of all) if (want.has(u.id)) await xray.addUser(u, nodes.userKinds(u)).catch(() => {});   // уже есть — Xray ответит ошибкой, это нормально
+      // входы, которых нет в наборе человека: снять, чтобы старая подписка на них не работала
+      for (const u of all) if (want.has(u.id)) { const off = KINDS.filter(k => !nodes.userKinds(u).includes(k)); if (off.length) await xray.removeUser(u.id, off) }
       for (const u of all) if (want.has(u.id)) await xray.removeUser(u.id, ['vision', 'hy2', 'xhttp'], nodes.userKeys(u));   // ключи на выходы, которые сняли
       for (const u of all) if (!want.has(u.id)) await xray.removeUser(u.id, ['vision', 'hy2', 'xhttp']);
       await nodes.ensureLinks();
     } else {
-      for (const id of want) if (!was.has(id)) await xray.addUser(userById(id), kinds).catch(e => log('adu', id, e.message));
+      for (const id of want) if (!was.has(id)) await xray.addUser(userById(id), nodes.userKinds(userById(id))).catch(e => log('adu', id, e.message));
       for (const id of was) if (!want.has(id)) await xray.removeUser(id, ['vision', 'hy2', 'xhttp']);
     }
     const changed = full || !applied || want.size !== was.size || [...want].some(id => !was.has(id));
@@ -868,7 +871,7 @@ function subscription(req, res, tok, mode) {
   }
   db.prepare('UPDATE users SET last_sub = ? WHERE id = ?').run(now(), u.id);
   const headers = {
-    'profile-title': 'base64:' + b64(`${ctx.server.name}`),
+    'profile-title': 'base64:' + b64(nodes.kitOf(u).name || ctx.server.name),   // в приложении подписка называется по набору подключений
     'profile-update-interval': getSetting(db, 'update_hours', '12'),
     'subscription-userinfo': `upload=${u.up};download=${u.down};total=${u.limit_bytes};expire=${u.expire_at}`,
     'profile-web-page-url': subUrl(u),

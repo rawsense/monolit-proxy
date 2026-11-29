@@ -65,7 +65,9 @@ export class Xray {
       const tag = d[k]?.tag; if (!tag) continue;
       const ib = cfg.inbounds.find(i => i.tag === tag);
       ib.settings ||= {}; ib.settings.clients ||= [];
-      ib.settings.clients = ib.settings.clients.filter(c => !isOurs(c)).concat(this.withKeys(users).map(u => Xray.clientsFor(u, k)), k === 'vision' && this.linkClients ? this.linkClients() : []);
+      // человек только на входах из своего набора (userKinds задаёт nodes.mjs)
+      const on = users.filter(u => !this.userKinds || this.userKinds(u).includes(k));
+      ib.settings.clients = ib.settings.clients.filter(c => !isOurs(c)).concat(this.withKeys(on).map(u => Xray.clientsFor(u, k)), k === 'vision' && this.linkClients ? this.linkClients() : []);
       // переходный вход принимает тех же людей и те же ноды, что основной
       const old = k === 'vision' && cfg.inbounds.find(i => i.tag === OLD_TAG);
       if (old) { old.settings ||= {}; old.settings.clients = structuredClone(ib.settings.clients) }

@@ -102,6 +102,9 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
   };
 
   // Какие входы этого сервера нужны людям: только те, что есть в наборах
+  // Входы этого сервера, на которые пускать человека: только те, что есть в его наборе.
+  // Иначе подключение, убранное из набора, продолжало работать у того, кто не обновил подписку (29.11.2026)
+  const userKinds = (u) => { const want = new Set(linesOf(kitOf(u).id).filter((l) => l.enabled && !entry(l)).map((l) => l.proto)); return LOCAL.filter((k) => k !== 'awg' && want.has(k)) };
   const kindsOn = (d = xray.detect()) => { const want = new Set(linesOn().filter((l) => !entry(l)).map((l) => l.proto)); return LOCAL.filter((k) => k !== 'awg' && want.has(k) && d[k]) };
   // Клиенты нод на входе Vision этого сервера: через них идут люди, пришедшие по мосту
   // Нода ходит дальше своим ключом, а для людей с выходом — ключом на этот выход: так сервер знает, в какой прокси их вести
@@ -429,5 +432,5 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
     return bad('Нет такого действия', 404);
   }
 
-  return { kindsOn, linkClients, exitGroups, userKeys, ensureLinks, render, links, linkList, onlineMap, http, api, state, kitOf, defKit, pickKit, nodeConfig, usable, wantsAwg, mirrors, announced, all: () => all().map((n) => ({ ...n, info: J(n.info, {}) })), joined };
+  return { kindsOn, userKinds, linkClients, exitGroups, userKeys, ensureLinks, render, links, linkList, onlineMap, http, api, state, kitOf, defKit, pickKit, nodeConfig, usable, wantsAwg, mirrors, announced, all: () => all().map((n) => ({ ...n, info: J(n.info, {}) })), joined };
 }

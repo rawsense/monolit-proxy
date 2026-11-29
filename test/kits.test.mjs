@@ -35,3 +35,27 @@ test('новый набор по умолчанию: прежние люди о�
   assert.equal(nodes.kitOf(u).id, first);
   assert.equal(nodes.pickKit(0), second); assert.equal(nodes.pickKit(first), first); assert.equal(nodes.pickKit(12345), second);
 });
+
+test('человек только на входах из своего набора: убранное из набора подключение не пускает по старой подписке', async () => {
+  const { Xray } = await import('../server/xray.mjs');
+  const db = openDb(':memory:'); const nodes = setup(db);
+  const full = Number(db.prepare("INSERT INTO kits (name) VALUES ('основной')").run().lastInsertRowid);
+  db.prepare("INSERT INTO kit_lines (kit_id, name, proto) VALUES (?, 'Основной', 'vision')").run(full);
+  const awgKit = Number(db.prepare("INSERT INTO kits (name) VALUES ('amnezia')").run().lastInsertRowid);
+  db.prepare("INSERT INTO kit_lines (kit_id, name, proto) VALUES (?, 'Stockholm', 'awg')").run(awgKit);
+  const a = addUser(db, 'a', full), b = addUser(db, 'b', awgKit);
+  const row = (id) => db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+  assert.deepEqual(nodes.userKinds(row(a)), ['vision']);
+  assert.deepEqual(nodes.userKinds(row(b)), []);
+  // выключенное подключение тоже не пускает
+  db.prepare("UPDATE kit_lines SET enabled = 0 WHERE kit_id = ?").run(full);
+  assert.deepEqual(nodes.userKinds(row(a)), []);
+  db.prepare("UPDATE kit_lines SET enabled = 1 WHERE kit_id = ?").run(full);
+
+  const x = new Xray({});
+  x.userKinds = nodes.userKinds;
+  const cfg = { inbounds: [{ tag: 'vision-in', protocol: 'vless', port: 443, streamSettings: { network: 'raw', security: 'tls' }, settings: { clients: [{ id: 'чужой', email: 'someone' }] } }] };
+  const out = x.fillUsers(cfg, [row(a), row(b)], ['vision']);
+  const emails = out.inbounds[0].settings.clients.map((c) => c.email).sort();
+  assert.deepEqual(emails, ['mp-' + a, 'someone']);
+});
