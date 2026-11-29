@@ -172,7 +172,7 @@ test('ссылка vpn:// для AmneziaVPN: сжатый JSON приложен�
   assert.equal(last.config, awg.confText(u, 'Stockholm'));
   assert.equal(last.hostName, 'vpn.example.com'); assert.equal(last.port, 46200);
   assert.equal(last.client_priv_key, u.awg_priv); assert.equal(last.psk_key, u.awg_psk); assert.equal(last.server_pub_key, c.pub);
-  assert.equal(last.client_ip, '10.13.0.3/32'); assert.equal(last.mtu, '1280');
+  assert.equal(last.client_ip, '10.13.0.3/32'); assert.equal(last.mtu, '1360');
   assert.deepEqual(last.allowed_ips, ['0.0.0.0/0']);
   assert.equal(last.HeaderProtectionKey, c.hpk); assert.equal(last.S3, '12'); assert.equal(last.RandomTrailers, 'on'); assert.equal(last.Jc, String(c.jc));
 });

@@ -12,7 +12,9 @@ const b64 = (u) => Buffer.from(u, 'base64url').toString('base64');
 const hex = (b) => Buffer.from(b, 'base64').toString('hex');
 const fromHex = (h) => Buffer.from(h, 'hex').toString('base64');
 const ONLINE = 180;                       // секунд с последнего обмена ключами — человек «в сети»
-const MTU = 1280;
+// 1360: пинг Доты до серверов Valve — UDP 1300 байт (IP-пакет 1328), при 1280 он резался на куски и оставался без ответа (29.11.2026).
+// Снаружи с добавками AmneziaWG (32 + S4 12 + IP/UDP 28) выходит 1432 — меньше 1500 с запасом
+const MTU = 1360;
 
 export const newKeys = () => {
   const { publicKey, privateKey } = generateKeyPairSync('x25519');
