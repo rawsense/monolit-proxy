@@ -22,10 +22,11 @@ export const XH_SOCK = '/dev/shm/monolit-xh.sock';
 // Соединения XHTTP переиспользуются, как у браузера с сайтом: в Xray 26 по умолчанию одно соединение на запрос
 // (maxConcurrency 1) — та же примета, по которой Vision отличали от сайтов (25–27 соединений против 3, 29.11.2026)
 export const XMUX = { maxConcurrency: '16-32', hMaxRequestTimes: '600-900', hMaxReusableSecs: '1800-3000' };
-const VISION_PORT = 8443;
+const VISION_PORT = 8443;                                      // 443 на ноде занят Reality
 // Агент ноды ходит на основной сервер через тот же туннель, что и люди: отдельный curl раз в 30 секунд к тому же
-// адресу и порту, что и туннель, — примета (30.11.2026). Вход только для самой ноды, на 127.0.0.1
-export const AGENT_PORT = 10086;                                      // 443 на ноде занят Reality
+// адресу и порту, что и туннель, — примета (30.11.2026). Им же пользуется страница ноды (mirror.py, HTTP CONNECT):
+// mixed принимает и socks агента, и CONNECT. Вход только для самой ноды, на 127.0.0.1
+export const AGENT_PORT = 10086;
 const SEEN = 100;                                              // секунд без отчёта — нода «не на связи»
 // Ключ человека на ноде — свой для каждого подключения: по нему нода понимает, куда его вести
 export const lineUuid = (uuid, lineId) => { const h = sha(`${uuid}:${lineId}`); return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}` };
@@ -270,7 +271,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
       inbounds: [{ tag: 'in', listen: '0.0.0.0', port: 443, protocol: 'vless', ...sniff, settings: { clients, decryption: 'none', fallbacks: [{ dest: XH_SOCK }] },
         // с доменом Reality показывает проверяющему собственный сайт ноды: её же вход Vision с настоящим сертификатом
         streamSettings: { network: 'raw', security: 'reality', realitySettings: { dest: tls(n) ? `127.0.0.1:${VISION_PORT}` : `${n.mask}:443`, serverNames: [sni(n)], privateKey: n.priv, shortIds: [n.sid] } } },
-      { tag: 'agent', listen: '127.0.0.1', port: AGENT_PORT, protocol: 'socks', settings: { auth: 'noauth', udp: false } },
+      { tag: 'agent', listen: '127.0.0.1', port: AGENT_PORT, protocol: 'mixed', settings: { auth: 'noauth', udp: false } },
       { tag: 'xh', listen: `${XH_SOCK},0666`, protocol: 'vless', ...sniff, settings: { clients: xh, decryption: 'none' }, streamSettings: { network: 'xhttp', xhttpSettings: { path: '/' + n.xhttp_path } } },
       ...(!tls(n) ? [] : [
         // Vision наружу (порт 8443) и Hysteria2 (UDP 443) — только когда в наборах есть такие подключения через эту ноду.

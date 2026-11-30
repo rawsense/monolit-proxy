@@ -23,6 +23,7 @@ H2C_PORT = PORT + 1
 MAX_BODY = 64 * 1024 * 1024   # файл бэкапа при восстановлении
 HOP = {'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailers', 'transfer-encoding', 'upgrade', 'content-length', 'host'}
 CTX = ssl.create_default_context()
+AGENT_PROXY = ('127.0.0.1', 10086)   # вход agent в конфиге ноды (AGENT_PORT в nodes.mjs): socks и HTTP CONNECT
 
 
 def page():
@@ -34,12 +35,28 @@ def page():
     return 200, [('Content-Type', 'text/html; charset=utf-8'), ('Cache-Control', 'no-store')], body
 
 
+def upstream():
+    """Соединение с основным сервером: через туннель Xray ноды (вход agent, HTTP CONNECT), как ходят люди. Напрямую Python
+    виден сразу: ClientHello 517 байт без ALPN с российского сервера на тот же адрес, что и туннель (30.11.2026).
+    Туннеля нет или он не довёл рукопожатие — напрямую: страница и админка через ноду не должны пропадать"""
+    try:
+        c = http.client.HTTPSConnection(*AGENT_PROXY, timeout=20, context=CTX)
+        c.set_tunnel(UP.hostname, UP.port or 443)
+        c.connect()
+        c.sock.settimeout(120)   # проверка доступности идёт до минуты
+        return c
+    except Exception:
+        c = http.client.HTTPSConnection(UP.hostname, UP.port or 443, timeout=120, context=CTX)
+        c.connect()
+        return c
+
+
 def respond(method, path, headers, body):
     """Ответ на запрос к странице: (код, заголовки без Date/Server/Content-Length, тело). headers — [(имя, значение)]"""
     out = {k: v for k, v in headers if k.lower() not in HOP and not k.startswith(':')}
     out['Host'] = UP.hostname
     try:
-        c = http.client.HTTPSConnection(UP.hostname, UP.port or 443, timeout=120, context=CTX)   # проверка доступности идёт до минуты
+        c = upstream()
         c.request(method, path, body=body or None, headers=out)
         r = c.getresponse()
         data = r.read()

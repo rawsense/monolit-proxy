@@ -129,7 +129,7 @@ test('агент ноды ходит на основной сервер чере
   const s = setup({ linkXh: 'lnk123' });
   const cfg = s.nodes.nodeConfig(s.node(1));
   const inb = cfg.inbounds.find((i) => i.tag === 'agent');
-  assert.deepEqual([inb.listen, inb.port, inb.protocol], ['127.0.0.1', 10086, 'socks']);
+  assert.deepEqual([inb.listen, inb.port, inb.protocol], ['127.0.0.1', 10086, 'mixed']);
   const ob = cfg.outbounds.find((o) => o.tag === 'agent');
   assert.equal(ob.settings.vnext[0].address, 'vpn.example.ru'); assert.equal(ob.settings.vnext[0].users[0].id, '22222222-2222-4222-8222-222222222222');
   assert.equal(ob.streamSettings.network, 'xhttp');
