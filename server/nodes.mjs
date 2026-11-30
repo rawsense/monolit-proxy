@@ -268,6 +268,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
     // HTTP/2 у сайта ноды — когда её страница его умеет (агент поставил python3-h2 и сказал об этом): иначе договорённость
     // о h2 упёрлась бы в страницу, которая его не понимает
     const h2 = !!J(n.info, {}).h2;
+    const mirror = !!J(n.info, {}).mirror;   // на ноде работает её страница (mirror.py на 8081)
     const cert = { certificateFile: `/etc/letsencrypt/live/${n.domain}/fullchain.pem`, keyFile: `/etc/letsencrypt/live/${n.domain}/privkey.pem` };
     // к основному серверу — по XHTTP внутри Reality, если он его принимает: люди моста идут по одному-двум долгим
     // соединениям, а не по соединению на каждого, как у Vision
@@ -307,7 +308,9 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
           streamSettings: { network: 'raw', security: 'tls', tlsSettings: { minVersion: '1.2', alpn: h2 ? ['h2', 'http/1.1'] : ['http/1.1'], certificates: [cert] } } },
         ...(!mine.some((l) => l.proto === 'hy2') ? [] : [{ tag: 'hy2', listen: '0.0.0.0', port: 443, protocol: 'hysteria', ...sniff, settings: { version: 2, clients: hy2 },
           streamSettings: { network: 'hysteria', security: 'tls', tlsSettings: { serverName: n.domain, alpn: ['h3'], certificates: [{ usage: 'encipherment', ...cert }] },
-            hysteriaSettings: { version: 2 }, finalmask: { quicParams: { congestion: 'bbr' } } } }])])],
+            // маскировка: посторонний, пришедший по HTTP/3, получает ту же страницу ноды, что и по TCP. Без неё Hysteria2
+            // отвечает 404, а с 1.11.9 сайт сам зовёт браузеры на HTTP/3 (Alt-Svc) — админка через ноду открывалась с 404
+            hysteriaSettings: { version: 2, ...(mirror ? { masquerade: { type: 'proxy', url: 'http://127.0.0.1:8081', rewriteHost: false } } : {}) }, finalmask: { quicParams: { congestion: 'bbr' } } } }])])],
       outbounds, routing: { domainStrategy: 'AsIs', rules },
     }, [...groups.values()]);
   }

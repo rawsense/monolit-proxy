@@ -123,6 +123,10 @@ test('нода с доменом: Vision наружу и Hysteria2 — толь�
   cfg = s.nodes.nodeConfig(s.node(1));
   assert.equal(cfg.inbounds.find((i) => i.tag === 'vision').listen, '0.0.0.0');
   assert.equal(cfg.inbounds.find((i) => i.tag === 'hy2').port, 443);
+  // без страницы на ноде маскировки нет; со страницей посторонний по HTTP/3 получает её, а не 404 от Hysteria2
+  assert.equal(cfg.inbounds.find((i) => i.tag === 'hy2').streamSettings.hysteriaSettings.masquerade, undefined);
+  s.db.prepare('UPDATE nodes SET info = ? WHERE id = 1').run(JSON.stringify({ cert: 'ru.example.ru', mirror: true }));
+  assert.deepEqual(s.nodes.nodeConfig(s.node(1)).inbounds.find((i) => i.tag === 'hy2').streamSettings.hysteriaSettings.masquerade, { type: 'proxy', url: 'http://127.0.0.1:8081', rewriteHost: false });
 });
 
 test('агент ноды ходит на основной сервер через туннель: вход на 127.0.0.1 и выход к серверу её же ключом', () => {
