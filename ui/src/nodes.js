@@ -21,7 +21,8 @@
   function demoSeed(s) {
     if (s.kits) return
     const t = Date.now() / 1000
-    Object.assign(s, { main: { day: 41.2 * 1024 ** 3, protos: ['vision', 'hy2'] },
+    Object.assign(s, { main: { day: 41.2 * 1024 ** 3, protos: ['vision', 'hy2'], ports: { vision: ['TCP', 443], hy2: ['UDP', 443] } },
+      node_ports: { reality: ['TCP', 443], xhttp: ['TCP', 443], vision: ['TCP', 8443], hy2: ['UDP', 443] },
       nodes: [{ id: 1, name: 'Москва', addr: '185.104.248.17', mask: 'ya.ru', joined: true, waiting: false, seen: t - 10, up: true, xray: '25.10.15', load: '0.04', xray_ok: true, err: '', online: 2, day: 7.8 * 1024 ** 3 },
         { id: 2, name: 'Германия', addr: '91.107.202.44', mask: 'ya.ru', joined: true, waiting: false, seen: t - 7200, up: false, xray: '25.9.11', load: '', xray_ok: true, err: '', online: 0, day: 0 }],
       kits: [{ id: 1, name: 'Обычный', is_default: true, users: 0, lines: [{ id: 1, name: 'aeza Vision', out: 0, via: 0, proto: 'vision', on: true, problem: '' }, { id: 2, name: 'aeza Hysteria2', out: 0, via: 0, proto: 'hy2', on: true, problem: '' }] },
@@ -187,6 +188,9 @@
   const kit = () => S().kits.find((k) => k.id === kitId) || S().kits[0]
   // основной вход сервера переключён на Reality: подключение Vision этого сервера на деле Reality
   const label = (l) => !l.via && !l.out && l.proto === 'vision' && S().main?.reality ? PROTO.reality : PROTO[l.proto] || l.proto
+  // порт входа выбранного протокола — справа в заголовке поля, как «необязательно». e — нода, на которую приходит человек (0 — этот сервер)
+  const portOf = (p, e) => { const [t, n] = (e ? S().node_ports : S().main?.ports)?.[p] || []; return n ? `${t} ${n}` : '' }
+  const showPort = () => { $('ln-port').textContent = portOf(lForm.proto.value, Number(lForm.via.value) || Number(lForm.out.value)) }
   const chain = (l) => `<span class="mp-chain"><span class="mp-hops">${l.via ? esc(nodeName(l.via)) + icon('arrow-right') + esc(nodeName(l.out)) : esc(nodeName(l.out))}</span><span class="badge badge-mono">${label(l)}</span>${l.problem ? `<span class="badge badge-warning" data-tip="${esc(l.problem)}">не работает</span>` : ''}</span>`
   const lineRow = (l) => `<div class="alist-row mp-line${l.on ? '' : ' is-off'}" data-id="${l.id}">
       <button type="button" class="icon-btn icon-btn-sm mp-grip" aria-label="Переместить «${esc(l.name)}»">${icon('grip-vertical')}</button>
@@ -252,6 +256,7 @@
   function fillProto(keep) {
     const e = Number(lForm.via.value) || Number(lForm.out.value), list = e ? ['reality', 'xhttp', ...(node(e)?.domain ? ['vision', 'hy2'] : [])] : S().main.protos
     setSelect(lForm.proto, list.map((p) => `<option value="${p}">${label({ proto: p, out: e, via: 0 })}</option>`).join(''), list.includes(keep) ? keep : list[0])
+    showPort()
   }
   function fillVia(keep) {
     const out = Number(lForm.out.value), list = S().nodes.filter((n) => n.id !== out)
@@ -260,18 +265,20 @@
   let filling = false, lineExit = [0, 'direct']
   // AmneziaWG идёт мимо Xray: выход ему не задать
   const fillExit = () => window.mpExits?.fill(lForm.exit, lForm.exit_fail, lineExit[0], lineExit[1], 'Как у человека', lForm.proto.value === 'awg' ? 'Нельзя для AmneziaWG' : '')
-  lForm.proto.addEventListener('change', () => { if (lForm.exit.options.length && !lForm.exit.disabled) lineExit = [Number(lForm.exit.value) || 0, lForm.exit_fail.value]; fillExit() })
+  lForm.proto.addEventListener('change', () => { showPort(); if (lForm.exit.options.length && !lForm.exit.disabled) lineExit = [Number(lForm.exit.value) || 0, lForm.exit_fail.value]; fillExit() })
   function openLine(l) {
     lineId = l ? l.id : 0; filling = true
     $('ln-dlg-t').textContent = l ? 'Подключение' : 'Новое подключение'; $('ln-del').hidden = !l
     lForm.name.value = l ? l.name : ''; lForm.name.placeholder = l ? '' : 'Подставится само'
     setSelect(lForm.out, [{ id: 0, name: S().settings.server_name }, ...S().nodes].map((n) => `<option value="${n.id}">${esc(n.name)}</option>`).join(''), l ? l.out : 0)
-    fillVia(l ? l.via : 0); fillProto(l ? l.proto : 'vision'); filling = false
+    fillVia(l ? l.via : 0); fillProto(l ? l.proto : ''); filling = false
     lineExit = l ? [l.exit, l.exit_fail] : [0, 'direct']; fillExit()
     $('ln-dlg').showModal()
   }
-  lForm.out.addEventListener('change', () => { if (filling) return; filling = true; fillVia(lForm.via.value); fillProto(lForm.proto.value); filling = false })
-  lForm.via.addEventListener('change', () => { if (filling) return; filling = true; fillProto(lForm.proto.value); filling = false })
+  // сменился сервер или мост: в новом подключении протокол снова по умолчанию, иначе Vision «переезжал» на ноду
+  const keepProto = () => lineId ? lForm.proto.value : ''
+  lForm.out.addEventListener('change', () => { if (filling) return; filling = true; fillVia(lForm.via.value); fillProto(keepProto()); filling = false })
+  lForm.via.addEventListener('change', () => { if (filling) return; filling = true; fillProto(keepProto()); filling = false })
   $('ln-list').addEventListener('click', (e) => { const b = e.target.closest('.mp-line-open'); if (b) openLine(lineOf(b.closest('.mp-line').dataset.id)) })
   $('ln-add').addEventListener('click', () => openLine(null))
   lForm.addEventListener('submit', (e) => {

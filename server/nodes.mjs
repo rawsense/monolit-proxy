@@ -376,7 +376,10 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
     const t = now(), d = detect(), o = onlineMap();
     const count = db.prepare('SELECT kit_id, COUNT(*) AS n FROM users GROUP BY kit_id').all(), def = defKit();
     return {
-      main: { day: Number(db.prepare('SELECT SUM(up + down) AS s FROM traffic_daily WHERE day = ?').get(dayOf(t))?.s || 0), protos: LOCAL.filter((k) => d[k]), reality: !!d.vision?.reality },
+      main: { day: Number(db.prepare('SELECT SUM(up + down) AS s FROM traffic_daily WHERE day = ?').get(dayOf(t))?.s || 0), protos: LOCAL.filter((k) => d[k]), reality: !!d.vision?.reality,
+        // порты входов — для списка протоколов в админке: какой протокол на каком порту, помнить не нужно
+        ports: { vision: ['TCP', d.vision?.port || 443], xhttp: ['TCP', 443], hy2: ['UDP', d.hy2?.port || 443], awg: ['UDP', d.awg?.port || 0] } },
+      node_ports: { reality: ['TCP', 443], xhttp: ['TCP', 443], vision: ['TCP', VISION_PORT], hy2: ['UDP', 443] },
       nodes: all().map((n) => { const i = J(n.info, {}), on = online.get(n.id);
         return { id: n.id, name: n.name, addr: n.addr, mask: n.mask, domain: n.domain, ru_direct: !!n.ru_direct, tls: tls(n), cert_err: n.domain && !tls(n) ? i.cert_err || '' : '', old_agent: joined(n) && !!n.seen_at && !!i.xray && !(i.v >= 2), joined: joined(n), waiting: !!n.join_hash, seen: n.seen_at, up: joined(n) && t - n.seen_at < SEEN, xray: i.xray || '', load: i.load || '', xray_ok: i.active !== false, err: i.err || '',
           online: on && t - on.at < SEEN ? Object.keys(on.ips).length : 0, day: dayBytes(n.id) } }),
