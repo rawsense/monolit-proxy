@@ -259,7 +259,11 @@ function publicUser(u) {
 }
 const cleanDevices = v => Math.min(50, Math.max(0, Math.round(Number(v) || 0)));
 const cleanPeriod = v => v === 'month' ? 'month' : '';
-const subUrl = u => `https://${getSetting(db, 'domain')}/s/${u.token}`;
+// Ссылка на подписку ведёт на домен ноды, когда у ноды есть своя страница: она пересылает запрос сюда. Так приложения
+// ходят за подпиской на ноду, а не на адрес основного сервера: прямые заходы из России на него — то, чего мы избегаем
+// (30.11.2026: клиент трижды за вечер скачал подписку напрямую с нового адреса). Старые ссылки продолжают работать;
+// клиент monolit узнаёт новый адрес из заголовка profile-web-page-url и переходит на него сам
+const subUrl = u => `https://${nodes.subHost() || getSetting(db, 'domain')}/s/${u.token}`;
 
 // ---------- обновление из релизов GitHub ----------
 const semver = v => (String(v).replace(/^v/, '').match(/^(\d+)\.(\d+)\.(\d+)/) || []).slice(1).map(Number);

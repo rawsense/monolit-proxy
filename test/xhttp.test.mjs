@@ -152,3 +152,12 @@ test('сайт ноды: HTTP/2, только когда агент сказал
   assert.deepEqual(site({ cert: 'ru.example.ru' }), [['http/1.1'], [{ dest: 8081 }]]);
   assert.deepEqual(site({ cert: 'ru.example.ru', h2: true }), [['h2', 'http/1.1'], [{ alpn: 'h2', dest: 8082 }, { dest: 8081 }]]);
 });
+
+test('ссылки на подписки раздаются через ноду со своей страницей; без такой ноды — через основной сервер', () => {
+  const s = setup();
+  assert.equal(s.nodes.subHost(), '');   // домена и страницы у ноды нет
+  s.db.prepare("UPDATE nodes SET domain = 'ru.example.ru', info = ? WHERE id = 1").run(JSON.stringify({ cert: 'ru.example.ru' }));
+  assert.equal(s.nodes.subHost(), '');   // сертификат есть, страницы нет
+  s.db.prepare('UPDATE nodes SET info = ?, seen_at = 1 WHERE id = 1').run(JSON.stringify({ cert: 'ru.example.ru', mirror: 1 }));
+  assert.equal(s.nodes.subHost(), 'ru.example.ru');   // и не зависит от того, давно ли нода выходила на связь
+});

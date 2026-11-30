@@ -403,6 +403,9 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
     };
   }
   // Ноды, по домену которых открываются админка и подписки этого сервера (страница ноды пересылает запросы сюда)
+  // Домен ноды, через которую раздаются ссылки на подписки: первая подключённая нода со своей страницей. Постоянно,
+  // без оглядки на «была на связи минуту назад»: иначе ссылка у человека менялась бы при каждом перезапуске ноды
+  const subHost = () => all().find((n) => joined(n) && tls(n) && J(n.info, {}).mirror)?.domain || '';
   const mirrors = () => all().filter((n) => joined(n) && tls(n) && J(n.info, {}).mirror && now() - n.seen_at < SEEN).map((n) => ({ name: n.name, host: n.domain }));
   const cleanName = (v, max) => String(v ?? '').trim().slice(0, max);
   function cleanLine(b, old) {
@@ -507,5 +510,5 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
     return bad('Нет такого действия', 404);
   }
 
-  return { kindsOn, userKinds, linkClients, exitGroups, userKeys, ensureLinks, render, links, linkList, onlineMap, http, api, state, kitOf, defKit, pickKit, nodeConfig, usable, wantsAwg, mirrors, announced, all: () => all().map((n) => ({ ...n, info: J(n.info, {}) })), joined };
+  return { kindsOn, userKinds, linkClients, exitGroups, userKeys, ensureLinks, render, links, linkList, onlineMap, http, api, state, kitOf, defKit, pickKit, nodeConfig, usable, wantsAwg, mirrors, subHost, announced, all: () => all().map((n) => ({ ...n, info: J(n.info, {}) })), joined };
 }
