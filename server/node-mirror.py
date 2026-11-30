@@ -7,7 +7,7 @@
 # Рядом с портом страницы (порт+1) — та же страница по HTTP/2 (h2c), если есть пакет python3-h2: сайт, который
 # в 2026 году не умеет HTTP/2, отличается от настоящего nginx уже на рукопожатии (30.11.2026)
 import http.client
-import json
+import os
 import socketserver
 import ssl
 import sys
@@ -26,7 +26,9 @@ MAX_BODY = 64 * 1024 * 1024   # файл бэкапа при восстанов�
 HOP = {'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailers', 'transfer-encoding', 'upgrade', 'content-length', 'host'}
 CTX = ssl.create_default_context()
 AGENT_PROXY = ('127.0.0.1', 10086)   # вход agent в конфиге ноды (AGENT_PORT в nodes.mjs): socks и HTTP CONNECT
-XRAY_CONFIG = '/usr/local/etc/xray/config.json'
+# Метку ставит агент ноды (он root), когда в конфиге Xray есть вход Hysteria2. Сам конфиг страница прочитать
+# не может: она работает от nobody, а папка Xray закрыта (в 1.11.9 читала конфиг и заголовок не появлялся)
+H3_FLAG = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'h3')
 ALT_SVC = 'h3=":443"; ma=86400'   # как в документации nginx
 _alt = [0.0, False]
 
@@ -34,15 +36,11 @@ _alt = [0.0, False]
 def alt_svc():
     """Объявлять ли HTTP/3 (заголовок Alt-Svc): только когда на ноде есть вход Hysteria2 на UDP 443. Браузер идёт
     на сайт по QUIC после такого заголовка; сайт без него, на который ходят по QUIC, — несостыковка (30.11.2026).
-    Заголовок основного сервера сюда не годится: у него свой Hysteria2, у ноды свой. Конфиг читаем раз в 15 с"""
+    Заголовок основного сервера сюда не годится: у него свой Hysteria2, у ноды свой. Метку смотрим раз в 15 с"""
     now = time.monotonic()
-    if now - _alt[0] > 15:
+    if _alt[0] == 0.0 or now - _alt[0] > 15:
         _alt[0] = now
-        try:
-            with open(XRAY_CONFIG, encoding='utf-8') as f:
-                _alt[1] = any(i.get('protocol') == 'hysteria' and i.get('port') == 443 for i in json.load(f).get('inbounds', []))
-        except (OSError, ValueError, AttributeError):
-            _alt[1] = False
+        _alt[1] = os.path.exists(H3_FLAG)
     return [('Alt-Svc', ALT_SVC)] if _alt[1] else []
 
 

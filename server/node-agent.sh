@@ -54,7 +54,7 @@ page() {
   h2lib
   mkdir -p "$LIB/www"
   [ -s "$LIB/www/index.html" ] || mcurl -fsS -m 20 "$MN_URL/page.html" -o "$LIB/www/index.html" || return 0
-  if [ ! -s "$LIB/mirror.py" ] || ! grep -qsF "mirror.py ${MN_URL%/s/_n} " "$u" || ! grep -qs ALT_SVC "$LIB/mirror.py"; then
+  if [ ! -s "$LIB/mirror.py" ] || ! grep -qsF "mirror.py ${MN_URL%/s/_n} " "$u" || ! grep -qs H3_FLAG "$LIB/mirror.py"; then
     mcurl -fsS -m 20 "$MN_URL/mirror.py" -o "$DIR/mirror.new" && python3 -c "import ast,sys; ast.parse(open(sys.argv[1]).read())" "$DIR/mirror.new" 2>/dev/null || return 0
     install -m 644 "$DIR/mirror.new" "$LIB/mirror.py"
     cat > "$u" <<UNIT
@@ -179,6 +179,8 @@ while true; do
   VER=$("$X" version 2>/dev/null | head -1 | awk '{print $2}')
   LOAD=$(cut -d' ' -f1 /proc/loadavg)
   ACTIVE=$(systemctl is-active xray 2>/dev/null)
+  # Hysteria2 включён — страница ноды объявляет HTTP/3 (Alt-Svc). Ей самой конфиг Xray не прочитать, ставим метку
+  if grep -qs '"protocol": *"hysteria"' "$CFG"; then : > "$LIB/h3"; else rm -f "$LIB/h3"; fi
   # свой адрес: отчёт идёт через туннель, по адресу запроса основной сервер ноду больше не узнает
   MYIP=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -1)
   CERT=""
