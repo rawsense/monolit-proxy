@@ -50,7 +50,7 @@ test('вход ноды: XHTTP на внутреннем сокете, Reality �
   assert.equal(xh.streamSettings.sockopt.acceptProxyProtocol, true);
   assert.equal(inn.port, 443);
   assert.equal(xh.listen, `${XH_SOCK},0666`); assert.equal(xh.port, undefined);   // наружу ничего нового
-  assert.deepEqual(xh.streamSettings, { network: 'xhttp', xhttpSettings: { path: '/' + s.node(1).xhttp_path }, sockopt: { acceptProxyProtocol: true } });
+  assert.deepEqual(xh.streamSettings, { network: 'xhttp', xhttpSettings: { path: '/' + s.node(1).xhttp_path, xPaddingBytes: '8-1000' }, sockopt: { acceptProxyProtocol: true } });
   // человек на XHTTP — без flow и только на входе XHTTP, на Reality — как раньше
   assert.deepEqual(xh.settings.clients.map((c) => [c.email, c.flow]), [[`mp-1-${l}`, undefined]]);
   assert.deepEqual(inn.settings.clients.map((c) => [c.email, c.flow]), [[`mp-1-${r}`, 'xtls-rprx-vision']]);

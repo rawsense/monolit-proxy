@@ -8,6 +8,7 @@ import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { now, getSetting, setSetting } from './db.mjs';
 import { SOCK_TLS } from './nginx.mjs';
 import { hyMasq, H3_MARK, OLD_TAG, OLD_SOCK, LINK_XH_TAG, LINK_XH_SOCK } from './xray.mjs';
+const PAD_ACCEPT = '8-1000';   // вход XHTTP с воротами Basalt принимает и короткую набивку (nodes.mjs PAD_BASALT), и прежнюю
 const HY2_TAG = 'Hysteria2';   // свой вход Hysteria2, как его называет установка
 import * as warpApi from './warp.mjs';
 
@@ -160,6 +161,11 @@ export function createManager({ db, xray, queue, activeUsers, log, onRestart }) 
       const tag = d[k]?.tag;
       if (!s.proto[k] && tag) cfg.inbounds = cfg.inbounds.filter((i) => i.tag !== tag);
       if (s.proto[k] && !tag && s.stash[k]) cfg.inbounds.push(structuredClone(s.stash[k]));
+    }
+    // Basalt шлёт во вход XHTTP набивку короче обычной: пока он включён, вход принимает оба диапазона
+    for (const i of cfg.inbounds) if (i.protocol === 'vless' && i.streamSettings?.network === 'xhttp' && i.tag !== LINK_XH_TAG && i.streamSettings.xhttpSettings) {
+      if (s.proto.basalt) i.streamSettings.xhttpSettings.xPaddingBytes = PAD_ACCEPT;
+      else if (i.streamSettings.xhttpSettings.xPaddingBytes === PAD_ACCEPT) delete i.streamSettings.xhttpSettings.xPaddingBytes;
     }
     // Hysteria2 без маскировки (установки до 1.10): дописать, и в сохранённое описание выключенного входа тоже
     const adminPort = Number(String(process.env.MP_LISTEN || '').split(':').pop()) || 7380;

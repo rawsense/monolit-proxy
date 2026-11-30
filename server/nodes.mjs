@@ -25,6 +25,10 @@ export const XH_SOCK = '/dev/shm/monolit-xh.sock';
 // Соединения XHTTP переиспользуются, как у браузера с сайтом: в Xray 26 по умолчанию одно соединение на запрос
 // (maxConcurrency 1) — та же примета, по которой Vision отличали от сайтов (25–27 соединений против 3, 29.11.2026)
 export const XMUX = { maxConcurrency: '16-32', hMaxRequestTimes: '600-900', hMaxReusableSecs: '1800-3000' };
+// Набивка в заголовках XHTTP. По умолчанию у Xray 100–1000 байт: запросы выходят по 700–1300 байт, у Chrome — 370–700
+// (запись его fetch 01.12.2026). Basalt шлёт 8–160, запросы получаются 420–610. Вход принимает от 8 до 1000: и новую
+// набивку, и прежнюю — иначе обычный XHTTP у людей с необновлённой подпиской получил бы отказ («invalid padding»)
+export const PAD_BASALT = '8-160', PAD_ACCEPT = '8-1000';
 const VISION_PORT = 8443;                                      // 443 на ноде занят Reality
 // Агент ноды ходит на основной сервер через тот же туннель, что и люди: отдельный curl раз в 30 секунд к тому же
 // адресу и порту, что и туннель, — примета (30.11.2026). Им же пользуется страница ноды (mirror.py, HTTP CONNECT):
@@ -224,14 +228,14 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
           const mainTcp = parsed.outbounds.xhttp ? renderOne(parsed, 'xhttp', { user: lineUser(u, l), server: srv }, { remark: l.name }).outbounds.find((o) => o.settings?.vnext) : null;
           out.push(Object.assign(renderOne(parsed, 'vision', { user: lineUser(u, l), server: srv }, { remark: l.name, outbound: (ob) => {
             const v = ob.settings.vnext[0]; v.address = srv.domain; v.port = srv.basalt.port; delete v.users[0].flow;
-            ob.streamSettings = { network: 'xhttp', security: 'tls', tlsSettings: { serverName: srv.domain, alpn: ['h3'], fingerprint: 'chrome' }, xhttpSettings: { path: '/' + srv.xhttpPath, mode: 'stream-up', xmux: XMUX } };
+            ob.streamSettings = { network: 'xhttp', security: 'tls', tlsSettings: { serverName: srv.domain, alpn: ['h3'], fingerprint: 'chrome' }, xhttpSettings: { path: '/' + srv.xhttpPath, mode: 'stream-up', xmux: XMUX, xPaddingBytes: PAD_BASALT } };
           } }), { basalt: mainTcp ? { tcp: mainTcp } : {} }));   // пометка для клиента: это Basalt, а не обычный XHTTP
           continue;
         }
         const uid = lineUuid(u.uuid, l.id), fp = srv.fp || 'firefox';
         const cfg = renderOne(parsed, 'vision', { user: lineUser(u, l), server: srv }, { remark: l.name, outbound: (ob) => {
           const v = ob.settings.vnext[0]; v.address = n.domain; v.port = 443; v.users[0].id = uid; delete v.users[0].flow;
-          ob.streamSettings = { network: 'xhttp', security: 'tls', tlsSettings: { serverName: n.domain, alpn: ['h3'], fingerprint: 'chrome' }, xhttpSettings: { path: '/' + n.xhttp_path, mode: 'auto', xmux: XMUX } };   // одно соединение QUIC на много запросов, как у браузера с сайтом: без xmux Xray открывал новое на каждое соединение приложения (запись с моста 01.12.2026: 20 рукопожатий за 30 с)
+          ob.streamSettings = { network: 'xhttp', security: 'tls', tlsSettings: { serverName: n.domain, alpn: ['h3'], fingerprint: 'chrome' }, xhttpSettings: { path: '/' + n.xhttp_path, mode: 'auto', xmux: XMUX, xPaddingBytes: PAD_BASALT } };   // одно соединение QUIC на много запросов, как у браузера с сайтом: без xmux Xray открывал новое на каждое соединение приложения (запись с моста 01.12.2026: 20 рукопожатий за 30 с)
         } });
         // запасной путь, когда UDP душат: тот же вход XHTTP ноды, но по TCP внутри Reality. Ключ человека тот же
         if (!selfAddr(n.addr, ownCached())) {
@@ -344,7 +348,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
         // с доменом Reality показывает проверяющему собственный сайт ноды: её же вход Vision с настоящим сертификатом
         streamSettings: { network: 'raw', security: 'reality', realitySettings: { dest: tls(n) ? `127.0.0.1:${VISION_PORT}` : `${n.mask}:443`, serverNames: [sni(n)], privateKey: n.priv, shortIds: [n.sid] } } },
       { tag: 'agent', listen: '127.0.0.1', port: AGENT_PORT, protocol: 'mixed', settings: { auth: 'noauth', udp: false } },
-      { tag: 'xh', listen: `${XH_SOCK},0666`, protocol: 'vless', ...sniff, settings: { clients: xh, decryption: 'none' }, streamSettings: { network: 'xhttp', xhttpSettings: { path: '/' + n.xhttp_path },
+      { tag: 'xh', listen: `${XH_SOCK},0666`, protocol: 'vless', ...sniff, settings: { clients: xh, decryption: 'none' }, streamSettings: { network: 'xhttp', xhttpSettings: { path: '/' + n.xhttp_path, xPaddingBytes: PAD_ACCEPT },
         // адрес человека приходит строкой PROXY от входа Reality. Без неё у всех, кто ходит через ноду по XHTTP, устройством
         // значился 0.0.0.0 («это как», 30.11.2026), и счёт устройств для них не работал
         sockopt: { acceptProxyProtocol: true } } },
