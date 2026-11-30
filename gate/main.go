@@ -1,0 +1,220 @@
+// monolit-gate — «ворота»: вход по HTTP/3 (UDP 443) перед обычным Xray.
+//
+// Постороннему отдаёт ту же страницу сайта, что открывается по TCP. Запрос на секретный путь передаёт во вход
+// XHTTP обычного Xray через локальный сокет. Сам Xray вход XHTTP по HTTP/3 держать умеет, но на любой чужой путь
+// отвечает пустым 404: сайт, который по TCP показывает страницу, а по HTTP/3 — ничего, выдаёт себя.
+// Готовый веб-сервер сюда не ставим: у nginx и Caddy нет BBR, на мобильной сети скорость была бы ниже.
+//
+// Запуск: monolit-gate -c gate.json
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/apernet/quic-go"
+	"github.com/apernet/quic-go/http3"
+	"github.com/xtls/xray-core/transport/internet/hysteria/congestion"
+	"golang.org/x/net/http2"
+)
+
+type config struct {
+	Listen string `json:"listen"` // адрес UDP, «0.0.0.0:443»
+	Cert   string `json:"cert"`
+	Key    string `json:"key"`
+	Path   string `json:"path"`   // секретный путь туннеля, «/abc123»: он и всё под ним идёт в Xray
+	Tunnel string `json:"tunnel"` // вход XHTTP обычного Xray: «unix:/dev/shm/monolit-xh.sock» или «tcp:127.0.0.1:4438»
+	Proxy  bool   `json:"proxy"`  // слать входу строку PROXY с адресом человека (у входа acceptProxyProtocol)
+	Page   string `json:"page"`   // страница сайта для посторонних: «http://127.0.0.1:8081»
+}
+
+// Сертификат перечитывается, когда файл обновился: продление не должно требовать перезапуска
+type certStore struct {
+	cert, key string
+	mu        sync.Mutex
+	at        time.Time
+	mod       time.Time
+	cur       *tls.Certificate
+}
+
+func (s *certStore) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cur != nil && time.Since(s.at) < time.Minute {
+		return s.cur, nil
+	}
+	s.at = time.Now()
+	st, err := os.Stat(s.cert)
+	if err == nil && s.cur != nil && st.ModTime().Equal(s.mod) {
+		return s.cur, nil
+	}
+	c, err2 := tls.LoadX509KeyPair(s.cert, s.key)
+	if err2 != nil {
+		if s.cur != nil { // новый файл битый или недописан — работаем на прежнем
+			log.Printf("сертификат не перечитан: %v", err2)
+			return s.cur, nil
+		}
+		return nil, err2
+	}
+	if err == nil {
+		s.mod = st.ModTime()
+	}
+	s.cur = &c
+	return s.cur, nil
+}
+
+type connKey struct{}
+
+// Связь с входом XHTTP — своя на каждое соединение человека: в её начале идёт строка PROXY с его адресом,
+// поэтому делить одну связь на разных людей нельзя (счёт устройств в админке идёт по адресу)
+type upstream struct {
+	once sync.Once
+	t    *http2.Transport
+}
+
+func (u *upstream) transport(cfg *config, remote, local net.Addr) *http2.Transport {
+	u.once.Do(func() {
+		network, addr, _ := strings.Cut(cfg.Tunnel, ":")
+		u.t = &http2.Transport{
+			AllowHTTP: true, // вход Xray на локальном сокете — HTTP/2 без TLS
+			DialTLSContext: func(ctx context.Context, _, _ string, _ *tls.Config) (net.Conn, error) {
+				c, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, addr)
+				if err != nil {
+					return nil, err
+				}
+				if cfg.Proxy {
+					if _, err := c.Write([]byte(proxyLine(remote, local))); err != nil {
+						c.Close()
+						return nil, err
+					}
+				}
+				return c, nil
+			},
+		}
+	})
+	return u.t
+}
+
+func proxyLine(remote, local net.Addr) string {
+	r, _ := remote.(*net.UDPAddr)
+	l, _ := local.(*net.UDPAddr)
+	if r == nil || l == nil || r.IP.To4() == nil {
+		if r != nil && l != nil && r.IP.To4() == nil {
+			lip := l.IP
+			if lip.To4() != nil || lip.IsUnspecified() {
+				lip = net.IPv6loopback
+			}
+			return fmt.Sprintf("PROXY TCP6 %s %s %d %d\r\n", r.IP, lip, r.Port, l.Port)
+		}
+		return "PROXY UNKNOWN\r\n"
+	}
+	lip := l.IP.To4()
+	if lip == nil || lip.IsUnspecified() {
+		lip = net.IPv4(127, 0, 0, 1)
+	}
+	return fmt.Sprintf("PROXY TCP4 %s %s %d %d\r\n", r.IP.To4(), lip, r.Port, l.Port)
+}
+
+func main() {
+	file := flag.String("c", "gate.json", "файл настроек")
+	flag.Parse()
+	raw, err := os.ReadFile(*file)
+	if err != nil {
+		log.Fatalf("настройки: %v", err)
+	}
+	cfg := &config{}
+	if err := json.Unmarshal(raw, cfg); err != nil {
+		log.Fatalf("настройки: %v", err)
+	}
+	if !strings.HasPrefix(cfg.Path, "/") || len(cfg.Path) < 5 || !strings.Contains(cfg.Tunnel, ":") {
+		log.Fatal("настройки: нужен path вида /секрет и tunnel вида unix:путь или tcp:адрес")
+	}
+	page, err := url.Parse(cfg.Page)
+	if err != nil || page.Host == "" {
+		log.Fatalf("настройки: page — адрес страницы сайта: %v", err)
+	}
+	quiet := log.New(io.Discard, "", 0) // обрыв со стороны человека — не событие, журнал им не засоряем
+	certs := &certStore{cert: cfg.Cert, key: cfg.Key}
+	if _, err := certs.get(nil); err != nil {
+		log.Fatalf("сертификат: %v", err)
+	}
+
+	// страница для посторонних: тот же сайт, что по TCP; имя сайта в запросе не меняем
+	toPage := &httputil.ReverseProxy{
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.Out.URL.Scheme, r.Out.URL.Host = page.Scheme, page.Host
+			r.Out.URL.Path, r.Out.URL.RawPath = strings.TrimSuffix(page.Path, "/")+r.In.URL.Path, ""
+			r.Out.Host = r.In.Host
+			r.SetXForwarded()
+		},
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) { w.WriteHeader(http.StatusBadGateway) },
+		ErrorLog:     quiet,
+	}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != cfg.Path && !strings.HasPrefix(r.URL.Path, cfg.Path+"/") {
+			toPage.ServeHTTP(w, r)
+			return
+		}
+		u, _ := r.Context().Value(connKey{}).(*upstream)
+		if u == nil {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		remote, _ := net.ResolveUDPAddr("udp", r.RemoteAddr)
+		local, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+		(&httputil.ReverseProxy{
+			Rewrite: func(p *httputil.ProxyRequest) {
+				p.Out.URL.Scheme, p.Out.URL.Host = "http", r.Host
+				p.Out.Host = r.Host
+			},
+			Transport:     u.transport(cfg, remote, local),
+			FlushInterval: -1, // туннель: каждый кусок ответа уходит сразу
+			ErrorHandler:  func(w http.ResponseWriter, _ *http.Request, _ error) { w.WriteHeader(http.StatusBadGateway) },
+			ErrorLog:      quiet,
+		}).ServeHTTP(w, r)
+	})
+
+	udp, err := net.ListenPacket("udp", cfg.Listen)
+	if err != nil {
+		log.Fatalf("порт: %v", err)
+	}
+	ln, err := quic.ListenEarly(udp, &tls.Config{GetCertificate: certs.get, NextProtos: []string{"h3"}, MinVersion: tls.VersionTLS13}, &quic.Config{})
+	if err != nil {
+		log.Fatalf("QUIC: %v", err)
+	}
+	srv := &http3.Server{
+		Handler: handler,
+		ConnContext: func(ctx context.Context, c *quic.Conn) context.Context {
+			u := &upstream{}
+			go func() { // человек ушёл — связь с Xray закрыть
+				<-c.Context().Done()
+				if u.t != nil {
+					u.t.CloseIdleConnections()
+				}
+			}()
+			return context.WithValue(context.WithValue(ctx, connKey{}, u), http.LocalAddrContextKey, c.LocalAddr())
+		},
+	}
+	log.Printf("ворота слушают UDP %s, туннель %s → %s, страница %s", cfg.Listen, cfg.Path, cfg.Tunnel, cfg.Page)
+	for {
+		conn, err := ln.Accept(context.Background())
+		if err != nil {
+			log.Fatalf("приём: %v", err)
+		}
+		congestion.UseBBR(conn) // как у входов Xray: на мобильной сети без него скорость падает
+		go func() { _ = srv.ServeQUICConn(conn) }()
+	}
+}
