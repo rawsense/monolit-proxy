@@ -4883,7 +4883,7 @@ var qrcode = function() {
   const demo = {
     M: { mode: 'front', managed: true, targets: ['direct', 'warp', 'block'],
       routes: [{ id: 1, on: true, name: 'Нейросети', values: ['openai.com', 'chatgpt.com', 'claude.ai', 'anthropic.com', 'gemini.google.com'], to: 'warp' }, { id: 2, on: true, name: 'Реклама', values: ['geosite:category-ads-all'], to: 'block' }, { id: 3, on: false, name: 'Почта', values: ['25', '465', '587'], to: 'block' }],
-      warp: { on: true, registered: true, plus: true, account: 'free' }, proto: { vision: true, hy2: true, xhttp: true, hy2_known: true, xhttp_known: true, reality: false, reality_can: true },
+      warp: { on: true, registered: true, plus: true, account: 'free' }, proto: { vision: true, hy2: true, xhttp: true, hy2_known: true, xhttp_known: true, basalt: false, basalt_known: true, basalt_why: '', reality: false, reality_can: true },
       socks: { on: false, port: 1080, user: 'u7k2pq', pass: 'Zr8vX2mQp4Lk' }, mtg: { port: 8443, link: 'tg://proxy?server=vpn.example.ru&port=8443&secret=ee1fc7b3' },
       history: [{ id: 3, at: Date.now() / 1000 - 300, note: 'Маршрут добавлен' }, { id: 2, at: Date.now() / 1000 - 7200, note: 'WARP включён' }, { id: 1, at: Date.now() / 1000 - 90000, note: 'Протоколы' }] },
     ST: { agent: true, xray: 'active', nginx: 'active', version: '26.11.9', since: Date.now() / 1000 - 3 * 86400, mem: 41 * 1048576, cert_end: Date.now() / 1000 + 61 * 86400, mtg: 'running', load: '0.14 0.11 0.08', uptime: 12 * 86400 },
@@ -4909,7 +4909,7 @@ var qrcode = function() {
     if (path === 'api/warp/check') return { ok: true, warp: 'on', ip: '104.28.0.7', loc: 'NL', colo: 'AMS' }
     if (path === 'api/warp/register') { hist('WARP: новая регистрация'); return { ok: true, manage: m } }
     if (path === 'api/warp/license') { m.warp.account = 'unlimited'; return { ok: true, account: 'unlimited', manage: m } }
-    if (path === 'api/proto') { if ('hy2' in body) m.proto.hy2 = body.hy2; if ('xhttp' in body) m.proto.xhttp = body.xhttp; if ('reality' in body) { m.proto.reality = body.reality; m.proto.reality_soft = body.reality ? Math.floor(Date.now() / 1000) + 7 * 86400 : 0 } if (body.socks) Object.assign(m.socks, body.socks); hist('Протоколы'); return { ok: true, manage: m } }
+    if (path === 'api/proto') { if ('hy2' in body) { m.proto.hy2 = body.hy2; if (body.hy2) m.proto.basalt = false } if ('basalt' in body) { m.proto.basalt = body.basalt; if (body.basalt) m.proto.hy2 = false } if ('xhttp' in body) m.proto.xhttp = body.xhttp; if ('reality' in body) { m.proto.reality = body.reality; m.proto.reality_soft = body.reality ? Math.floor(Date.now() / 1000) + 7 * 86400 : 0 } if (body.socks) Object.assign(m.socks, body.socks); hist('Протоколы'); return { ok: true, manage: m } }
     if (path === 'api/mtg') { demo.ST.mtg = body.on ? 'running' : 'exited'; return { ok: true, manage: m } }
     if (/history\/\d+\/rollback/.test(path)) { hist('Возврат к прошлой версии'); return { ok: true, manage: m } }
     if (/history\/\d+$/.test(path)) return { inbounds: [], outbounds: [], routing: { rules: [] } }
@@ -5224,6 +5224,10 @@ var qrcode = function() {
       const sw = $('mp-pr-' + k); sw.checked = M.proto[k]; sw.disabled = !M.proto[k + '_known']
       if (!M.proto[k + '_known']) $(`mp-pr-${k}-h`).textContent = 'На этом сервере его не ставили: включается переустановкой'
     }
+    // Basalt: название — с сервера (одно место для смены), причина, по которой его нельзя включить, — тоже
+    const bn = window.mpAdmin.state()?.proto_names?.basalt || 'Basalt', bs = $('mp-pr-basalt')
+    $('mp-pr-basalt-n').textContent = bn; bs.checked = !!M.proto.basalt; bs.disabled = !M.proto.basalt_known && !M.proto.basalt
+    if (M.proto.basalt_why) $('mp-pr-basalt-h').textContent = M.proto.basalt_why
     const rs = $('mp-pr-reality'); rs.checked = !!M.proto.reality; rs.disabled = !M.proto.reality_can
     $('mp-pr-main').textContent = M.proto.reality ? 'Reality' : 'Vision'
     const soft = M.proto.reality_soft || 0
@@ -5240,9 +5244,9 @@ var qrcode = function() {
     paintAwg()
     if (M.mtg) { $('mp-mtg-on').checked = ST?.mtg === 'running'; window.mpAdmin.setCopy($('mp-mtg-url'), $('mp-mtg-copy'), M.mtg.link) }
   }
-  for (const k of ['hy2', 'xhttp']) $('mp-pr-' + k).addEventListener('change', async (e) => {
+  for (const k of ['hy2', 'xhttp', 'basalt']) $('mp-pr-' + k).addEventListener('change', async (e) => {
     const on = e.target.checked; e.target.disabled = true
-    try { take(await run('PATCH', 'api/proto', { [k]: on })); paintAll(); toast({ type: 'success', title: `${k === 'hy2' ? 'Hysteria2' : 'XHTTP'} ${on ? 'включён' : 'выключен'}` }) }
+    try { take(await run('PATCH', 'api/proto', { [k]: on })); paintAll(); toast({ type: 'success', title: `${k === 'hy2' ? 'Hysteria2' : k === 'xhttp' ? 'XHTTP' : $('mp-pr-basalt-n').textContent} ${on ? 'включён' : 'выключен'}` }) }
     catch (err) { e.target.checked = !on; fail(err) } finally { e.target.disabled = false }
   })
   // Основной вход: Vision или Reality. Ключи у людей те же, но подключение в подписке другое — приложениям нужно её обновить

@@ -17,7 +17,7 @@ export const LINK = (id) => `mpn-${id}`;                       // клиент �
 // basalt — свой протокол: XHTTP по HTTP/3 через «ворота» на UDP 443 ноды, с запасным путём по TCP (тот же XHTTP
 // внутри Reality). Название для людей задаётся здесь, одной строкой, и в клиенте — одной: менять только их
 export const PROTO = { vision: 'Vision', xhttp: 'XHTTP', hy2: 'Hysteria2', reality: 'Reality', awg: 'AmneziaWG', basalt: 'Basalt' };
-const LOCAL = ['vision', 'xhttp', 'hy2', 'awg'];               // awg — не вход Xray: отдельный сервер AmneziaWG (awg.mjs)
+const LOCAL = ['vision', 'xhttp', 'hy2', 'awg', 'basalt'];     // basalt — тоже не вход Xray: ворота перед входом XHTTP               // awg — не вход Xray: отдельный сервер AmneziaWG (awg.mjs)
 const NODE_TLS = ['vision', 'hy2', 'basalt'];                           // входы ноды, которым нужен её домен и сертификат
 const NODE_443 = ['reality', 'xhttp'];                        // входы ноды на её 443 без домена
 // XHTTP на ноде: Reality отдаёт ему своих клиентов, приславших не Vision, а HTTP/2 (fallbacks). Наружу — только 443
@@ -72,7 +72,7 @@ const PAGE = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta n
 
 export function createNodes({ db, xray, log, dayOf, server, users, awg, exits }) {
   // входы этого сервера: что нашлось в конфиге Xray, плюс AmneziaWG, если он включён
-  const detect = () => ({ ...xray.detect(), ...(awg?.ready() ? { awg: { port: awg.conf().port } } : {}) });
+  const detect = () => ({ ...xray.detect(), ...(awg?.ready() ? { awg: { port: awg.conf().port } } : {}), ...(server().basalt ? { basalt: server().basalt } : {}) });
   db.exec(`
     CREATE TABLE IF NOT EXISTS nodes (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -160,8 +160,8 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
   // Какие входы этого сервера нужны людям: только те, что есть в наборах
   // Входы этого сервера, на которые пускать человека: только те, что есть в его наборе.
   // Иначе подключение, убранное из набора, продолжало работать у того, кто не обновил подписку (29.11.2026)
-  const userKinds = (u) => { const want = new Set(linesOf(kitOf(u).id).filter((l) => l.enabled && !entry(l)).map((l) => l.proto)); return LOCAL.filter((k) => k !== 'awg' && want.has(k)) };
-  const kindsOn = (d = xray.detect()) => { const want = new Set(linesOn().filter((l) => !entry(l)).map((l) => l.proto)); return LOCAL.filter((k) => k !== 'awg' && want.has(k) && d[k]) };
+  const userKinds = (u) => { const want = new Set(linesOf(kitOf(u).id).filter((l) => l.enabled && !entry(l)).map((l) => l.proto === 'basalt' ? 'xhttp' : l.proto)); return LOCAL.filter((k) => k !== 'awg' && k !== 'basalt' && want.has(k)) };
+  const kindsOn = (d = xray.detect()) => { const want = new Set(linesOn().filter((l) => !entry(l)).map((l) => l.proto === 'basalt' ? 'xhttp' : l.proto)); return LOCAL.filter((k) => k !== 'awg' && k !== 'basalt' && want.has(k) && d[k]) };
   // Клиенты нод на входе Vision этого сервера: через них идут люди, пришедшие по мосту
   // Нода ходит дальше своим ключом, а для людей с выходом — ключом на этот выход: так сервер знает, в какой прокси их вести
   const linkUser = (n, k) => k ? { id: lineUuid(n.link_uuid, k), email: `${LINK(n.id)}-${k}` } : { id: n.link_uuid, email: LINK(n.id) };
@@ -215,7 +215,17 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
       if (l.proto === 'hy2' && !opts.hy2) continue;
       if (l.proto === 'basalt') {
         // только monolit client: он начинает HTTP/3 как Chrome и умеет сам уйти на запасной путь
-        if (!opts.basalt || !e || !parsed.outbounds.vision) continue;
+        if (!opts.basalt || !parsed.outbounds.vision) continue;
+        if (!e) {
+          // на этом сервере: ворота на месте Hysteria2 ведут во вход XHTTP, ключ человека — как у его XHTTP. Запасного пути
+          // по TCP здесь нет: прямой TCP на адрес основного сервера — то, чего избегаем
+          if (!srv.basalt || !srv.xhttpPath) continue;
+          out.push(renderOne(parsed, 'vision', { user: lineUser(u, l), server: srv }, { remark: l.name, outbound: (ob) => {
+            const v = ob.settings.vnext[0]; v.address = srv.domain; v.port = srv.basalt.port; delete v.users[0].flow;
+            ob.streamSettings = { network: 'xhttp', security: 'tls', tlsSettings: { serverName: srv.domain, alpn: ['h3'], fingerprint: 'chrome' }, xhttpSettings: { path: '/' + srv.xhttpPath, mode: 'stream-up' } };
+          } }));
+          continue;
+        }
         const uid = lineUuid(u.uuid, l.id), fp = srv.fp || 'firefox';
         const cfg = renderOne(parsed, 'vision', { user: lineUser(u, l), server: srv }, { remark: l.name, outbound: (ob) => {
           const v = ob.settings.vnext[0]; v.address = n.domain; v.port = 443; v.users[0].id = uid; delete v.users[0].flow;
@@ -451,7 +461,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
     return {
       main: { day: Number(db.prepare('SELECT SUM(up + down) AS s FROM traffic_daily WHERE day = ?').get(dayOf(t))?.s || 0), protos: LOCAL.filter((k) => d[k]), reality: !!d.vision?.reality,
         // порты входов — для списка протоколов в админке: какой протокол на каком порту, помнить не нужно
-        ports: { vision: ['TCP', d.vision?.port || 443], xhttp: ['TCP', 443], hy2: ['UDP', d.hy2?.port || 443], awg: ['UDP', d.awg?.port || 0] } },
+        ports: { vision: ['TCP', d.vision?.port || 443], xhttp: ['TCP', 443], hy2: ['UDP', d.hy2?.port || 443], awg: ['UDP', d.awg?.port || 0], basalt: ['UDP', d.basalt?.port || 443] } },
       node_ports: { reality: ['TCP', 443], xhttp: ['TCP', 443], vision: ['TCP', VISION_PORT], hy2: ['UDP', 443], basalt: ['UDP', 443] },
       proto_names: PROTO,   // названия протоколов для интерфейса — отсюда, чтобы менять в одном месте
       nodes: all().map((n) => { const i = J(n.info, {}), on = online.get(n.id);

@@ -100,6 +100,25 @@ case "$cmd" in
     if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then ufw delete allow "$a1/$a2" 2>&1 | tail -1
     elif command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then firewall-cmd -q --permanent --remove-port="$a1/$a2" && firewall-cmd -q --reload; fi
     fin 0 ;;
+  gate)   # gate on|restart|off — ворота (протокол Basalt): вход по HTTP/3 на месте Hysteria2. Сборку и настройки
+    # кладёт админка в папку данных, здесь только служба: поставить, запустить, остановить
+    gd=${MP_DATA_DIR:-/var/lib/monolit}/gate; gu=/etc/systemd/system/monolit-gate.service
+    case "$a1" in
+      off) [ -f "$gu" ] && systemctl disable --now monolit-gate >/dev/null 2>&1; fin 0 ;;
+      on|restart)
+        [ -x "$gd/monolit-gate" ] && [ -s "$gd/gate.json" ] || { echo "Нет сборки ворот"; fin 1; }
+        if [ ! -f "$gu" ]; then
+          printf '[Unit]\nDescription=monolit gate (HTTP/3)\nAfter=network-online.target xray.service\n[Service]\nExecStart=%s -c %s\nRestart=always\nRestartSec=3\n[Install]\nWantedBy=multi-user.target\n' "$gd/monolit-gate" "$gd/gate.json" > "$gu"
+          systemctl daemon-reload
+        fi
+        systemctl enable monolit-gate >/dev/null 2>&1
+        if [ "$a1" = restart ] || [ "$(active monolit-gate)" != active ]; then systemctl restart monolit-gate >/dev/null 2>&1; fi
+        sleep 1
+        [ "$(active monolit-gate)" = active ] && fin 0
+        journalctl -u monolit-gate -n 5 --no-pager -o cat 2>/dev/null | tail -n 2
+        fin 1 ;;
+      *) fin 2 ;;
+    esac ;;
   guard)   # guard off | guard ПОРТЫ АДРЕСА — входы по UDP на этих портах только с этих адресов (server/guard.mjs)
     # Своя цепочка в таблице raw: до подмены адресов Docker, поэтому действует и на AmneziaWG в контейнере.
     # Внутренние сети и сам сервер проходят всегда. По IPv6 эти порты закрыты всем: адресов IPv6 в списке нет

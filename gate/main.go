@@ -38,6 +38,7 @@ type config struct {
 	Path   string `json:"path"`   // секретный путь туннеля, «/abc123»: он и всё под ним идёт в Xray
 	Tunnel string `json:"tunnel"` // вход XHTTP обычного Xray: «unix:/dev/shm/monolit-xh.sock» или «tcp:127.0.0.1:4438»
 	Proxy  bool   `json:"proxy"`  // слать входу строку PROXY с адресом человека (у входа acceptProxyProtocol)
+	RealIP bool   `json:"realIp"` // или называть адрес заголовками X-Real-IP и X-Forwarded-For (вход основного сервера верит им, как от nginx)
 	Page   string `json:"page"`   // страница сайта для посторонних: «http://127.0.0.1:8081»
 }
 
@@ -179,6 +180,12 @@ func main() {
 			Rewrite: func(p *httputil.ProxyRequest) {
 				p.Out.URL.Scheme, p.Out.URL.Host = "http", r.Host
 				p.Out.Host = r.Host
+				p.Out.Header.Del("X-Real-IP") // свой адрес человек назвать не может
+				if cfg.RealIP && remote != nil {
+					p.Out.Header.Set("X-Real-IP", remote.IP.String())
+					// сам адрес Xray читает из X-Forwarded-For, а X-Real-IP для него — знак, что заголовкам можно верить
+					p.Out.Header.Set("X-Forwarded-For", remote.IP.String())
+				}
 			},
 			Transport:     u.transport(cfg, remote, local),
 			FlushInterval: -1, // туннель: каждый кусок ответа уходит сразу

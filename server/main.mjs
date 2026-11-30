@@ -58,7 +58,7 @@ const DAYF = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', m
 const dayOf = t => DAYF.format(new Date(t * 1000));
 const serverCtx = () => {
   const d = xray.detect();
-  return { name: getSetting(db, 'server_name'), domain: getSetting(db, 'domain'), fp: getSetting(db, 'fp', 'firefox'), xhttpPath: d.xhttp?.path || '', linkXh: d.vision?.reality ? d.linkXh?.path || '' : '', ports: { vision: d.vision?.port, hy2: d.hy2?.port, xhttp: 443 },
+  return { name: getSetting(db, 'server_name'), domain: getSetting(db, 'domain'), fp: getSetting(db, 'fp', 'firefox'), xhttpPath: d.xhttp?.path || '', linkXh: d.vision?.reality ? d.linkXh?.path || '' : '', ports: { vision: d.vision?.port, hy2: d.hy2?.port, xhttp: 443 }, basalt: mgr.basalt(),
     reality: d.vision?.reality ? mgr.reality() : null };   // основной вход переключён на Reality: ключ и короткий id для подписок и мостов
 };
 const users = () => db.prepare('SELECT * FROM users ORDER BY id').all();
@@ -70,7 +70,7 @@ const cf = createCf({ db, log });   // A-запись домена в Cloudflare
 const nodes = createNodes({ db, xray, log, dayOf, server: serverCtx, users, awg, exits });
 // прямой вход по UDP (Hysteria2, AmneziaWG этого сервера) только с адресов из списка и с нод: guard.mjs
 const guard = createGuard({ get: (k) => getSetting(db, k, ''), set: (k, v) => setSetting(db, k, v), agent, own: ownAddrs, log: (m) => log(m),
-  ports: () => { const d = xray.detect(), out = []; if (d.hy2?.port) out.push(d.hy2.port); try { if (awg.ready()) out.push(awg.conf().port) } catch {} return out },
+  ports: () => { const d = xray.detect(), out = []; if (d.hy2?.port) out.push(d.hy2.port); const bs = mgr.basalt(); if (bs && !out.includes(bs.port)) out.push(bs.port); try { if (awg.ready()) out.push(awg.conf().port) } catch {} return out },
   nodes: () => db.prepare("SELECT addr FROM nodes WHERE addr != ''").all().map((n) => n.addr) });
 let guardVisitor = '';   // адрес того, кто открыл админку: его предлагаем добавить в список
 exits.migrate();
@@ -221,7 +221,7 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=u
 const altSvcOf = (d) => d?.hy2?.port ? `h3=":${d.hy2.port}"; ma=86400` : '';
 let altSvcAt = 0, altSvcVal = '';
 const altSvc = () => {
-  if (Date.now() - altSvcAt > 15000) { altSvcAt = Date.now(); try { altSvcVal = altSvcOf(xray.detect()) } catch { altSvcVal = '' } }
+  if (Date.now() - altSvcAt > 15000) { altSvcAt = Date.now(); try { const bs = mgr.basalt(); altSvcVal = altSvcOf(xray.detect()) || (bs ? altSvcOf({ hy2: bs }) : '') } catch { altSvcVal = '' } }
   return altSvcVal;
 };
 const send = (res, code, body, headers = {}) => { const a = altSvc(); res.writeHead(code, { 'cache-control': 'no-store', server: 'nginx', ...(a ? { 'Alt-Svc': a } : {}), ...headers }); res.end(body); };
@@ -953,6 +953,8 @@ http.listen(Number(PORT), HOST, async () => {
   setInterval(() => { const since = mgr.soft.since(), t = now(); const act = users().filter((u) => userState(u, t) === 'active');
     mgr.soft.tick(since > 0 && act.length > 0 && act.every((u) => u.last_sub > since)).catch((e) => log('переход на Reality:', e.message)) }, 5 * 60_000);
   await mgr.start().catch(e => log('manage:', e.message));
+  // ворота Basalt: после обновления сборка могла смениться — положить свежую и перезапустить
+  await mgr.gateSync().then((g) => { if (!g.ok) log('ворота: ' + g.error) }).catch(e => log('ворота:', e.message));
   agent('ipmove unprobe', 15000).catch(() => {});   // пробная пересылка могла остаться от прерванной проверки
   reconcile();
   setInterval(() => queueSync(), 60_000);

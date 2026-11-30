@@ -2,12 +2,12 @@
 // Конфиг Xray собирается из текущего: правим только своё (правила с ruleTag «mp-*», выход warp, входы Hysteria2,
 // XHTTP, SOCKS и пробный вход). Каждое изменение: проверка xray -test → замена → перезапуск → не поднялся — откат.
 import { createConnection } from 'node:net';
-import { readFileSync, writeFileSync, renameSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync, chmodSync } from 'node:fs';
 import { dirname, join, basename } from 'node:path';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { now, getSetting, setSetting } from './db.mjs';
 import { SOCK_TLS } from './nginx.mjs';
-import { hyMasq, OLD_TAG, OLD_SOCK, LINK_XH_TAG, LINK_XH_SOCK } from './xray.mjs';
+import { hyMasq, H3_MARK, OLD_TAG, OLD_SOCK, LINK_XH_TAG, LINK_XH_SOCK } from './xray.mjs';
 const HY2_TAG = 'Hysteria2';   // свой вход Hysteria2, как его называет установка
 import * as warpApi from './warp.mjs';
 
@@ -311,7 +311,8 @@ export function createManager({ db, xray, queue, activeUsers, log, onRestart }) 
       mode: MODE, managed: MODE !== 'existing',
       routes: s.routes, targets: TARGETS,
       warp: { on: s.warp, registered: !!s.warp_out, plus: !!s.warp_reg, account: s.warp_acc || 'free' },
-      proto: { vision: true, hy2: s.proto.hy2, xhttp: s.proto.xhttp, hy2_known: !!(s.proto.hy2 || s.stash.hy2), xhttp_known: !!(s.proto.xhttp || s.stash.xhttp),
+      proto: { vision: true, hy2: s.proto.hy2, xhttp: s.proto.xhttp, basalt: !!s.proto.basalt, basalt_known: gate.can(s) && gate.ready(),
+        basalt_why: !gate.can(s) ? 'Встаёт на место Hysteria2 и ведёт во вход XHTTP: на этом сервере их не ставили' : !gate.ready() ? 'В этой установке нет ворот: обновите сервер до свежего релиза' : '', hy2_known: !!(s.proto.hy2 || s.stash.hy2), xhttp_known: !!(s.proto.xhttp || s.stash.xhttp),
         reality: s.reality, reality_can: REALITY_MODES.includes(MODE), reality_soft: softOn(s) ? Number(getSetting(db, 'reality_soft_until', '0')) : 0 },
       out_ip: s.out_ip || '',
       socks: { on: s.socks.on, port: s.socks.port, user: s.socks.user, pass: s.socks.pass },
@@ -380,10 +381,51 @@ export function createManager({ db, xray, queue, activeUsers, log, onRestart }) 
     },
   };
 
+  // ---------- ворота (Basalt) на этом сервере ----------
+  // Вход по HTTP/3 на месте Hysteria2: адрес, порт и сертификат берём из описания её входа, людей ворота ведут во вход
+  // XHTTP (тот, куда их приводит nginx), посторонним показывают админку как сайт. Сборку и настройки кладём в папку
+  // данных — её видит хост, — а службу ставит и запускает помощник
+  const GATE_SRC = process.env.MP_GATE_DIR ? join(process.env.MP_GATE_DIR, `monolit-gate-linux-${process.arch === 'arm64' ? 'arm64' : 'amd64'}`)
+    : new URL(`../gate/monolit-gate-linux-${process.arch === 'arm64' ? 'arm64' : 'amd64'}`, import.meta.url);
+  const gate = {
+    ready: () => existsSync(GATE_SRC),
+    can: (s) => !!s.stash.hy2 && !!s.stash.xhttp,
+    conf(s) {
+      const hy = s.stash.hy2, xh = s.stash.xhttp, c = hy.streamSettings?.tlsSettings?.certificates?.[0] || {};
+      const sock = String(xh.listen || '').split(',')[0];
+      return { listen: `${hy.listen || '0.0.0.0'}:${hy.port}`, cert: c.certificateFile, key: c.keyFile, path: xh.streamSettings?.xhttpSettings?.path || '',
+        tunnel: /^[/@]/.test(sock) ? 'unix:' + sock : `tcp:${sock || '127.0.0.1'}:${xh.port}`, realIp: true,
+        page: `http://127.0.0.1:${Number(String(process.env.MP_LISTEN || '').split(':').pop()) || 7380}${H3_MARK}` };
+    },
+    // положить сборку и настройки, запустить; перезапуск — только когда что-то из них сменилось (обновление, другой путь)
+    async start(s) {
+      const dir = join(process.env.MP_DATA || '.', 'gate'), bin = join(dir, 'monolit-gate'), cf = join(dir, 'gate.json'), conf = JSON.stringify(gate.conf(s));
+      const same = (f, v) => { try { return Buffer.compare(readFileSync(f), Buffer.from(v)) === 0 } catch { return false } };
+      const src = readFileSync(GATE_SRC), fresh = !same(bin, src) || !same(cf, conf);
+      if (fresh) { mkdirSync(dir, { recursive: true }); writeFileSync(bin + '.new', src); chmodSync(bin + '.new', 0o755); renameSync(bin + '.new', bin); writeFileSync(cf, conf, { mode: 0o600 }) }
+      const r = await agent(fresh ? 'gate restart' : 'gate on', 30000);
+      return r.code === 0 ? { ok: true } : { ok: false, error: r.code === 2 ? 'Помощник на сервере старый: обновите monolit' : r.out.split('\n').filter(Boolean).pop() || 'Ворота не запустились' };
+    },
+    stop: () => agent('gate off', 20000),
+  };
+  // для подписок, защиты порта и объявления HTTP/3: работает ли Basalt и на каком порту
+  const basalt = () => { const s = snapshot(); return s.proto.basalt && gate.can(s) ? { port: Number(s.stash.hy2.port) || 443 } : null };
+
   const proto = {
     async set(b) {
       const s = snapshot(), p = { ...s.proto }, so = { ...s.socks };
       for (const k of ['hy2', 'xhttp']) if (b[k] !== undefined) { if (b[k] && !s.stash[k]) return { ok: false, error: `Входа ${k === 'hy2' ? 'Hysteria2' : 'XHTTP'} на этом сервере не было: включите его переустановкой` }; p[k] = !!b[k] }
+      // Basalt и Hysteria2 делят UDP 443: включается один — выключается другой. Basalt ходит через вход XHTTP
+      if (b.hy2) p.basalt = false;
+      if (b.basalt !== undefined) {
+        if (b.basalt) {
+          if (!gate.can(s)) return { ok: false, error: 'Basalt встаёт на место Hysteria2 и ведёт во вход XHTTP: на этом сервере их не ставили' };
+          if (!gate.ready()) return { ok: false, error: 'В этой установке нет ворот: обновите сервер до свежего релиза' };
+          p.basalt = true; p.hy2 = false; p.xhttp = true;
+        } else p.basalt = false;
+      }
+      if (p.basalt && !p.xhttp) return { ok: false, error: 'Basalt ходит через вход XHTTP: сначала выключите Basalt' };
+      if (s.proto.basalt && !p.basalt) await gate.stop();   // до смены конфига: иначе Hysteria2 не займёт порт
       if (b.socks) {
         const port = Math.round(Number(b.socks.port ?? so.port));
         if (!(port >= 1 && port <= 65535) || [443, 80, 10085, PROBE_PORT].includes(port)) return { ok: false, error: 'Порт SOCKS: от 1 до 65535, кроме 80, 443 и служебных' };
@@ -414,6 +456,9 @@ export function createManager({ db, xray, queue, activeUsers, log, onRestart }) 
         if (turned) { setSetting(db, 'reality_soft_until', reality ? String(now() + SOFT_DAYS * 86400) : '0'); setSetting(db, 'reality_since', reality ? String(now()) : '0') }
       });
       if (!r.ok && turned) { setSetting(db, 'reality_soft_until', '0') }
+      // ворота — после Xray: порт к этому времени свободен. Конфиг не применился — вернуть, как было
+      if (r.ok && p.basalt) { const g = await gate.start(snapshot()); if (!g.ok) return g }
+      if (!r.ok && s.proto.basalt && !p.basalt) await gate.start(s);
       // Порт SOCKS в файрволе: открываем сами (если при установке не было --no-firewall) и сами же закрываем.
       // Закрываем только то, что открыли мы: правило, которое было до нас, не трогаем
       if (r.ok && process.env.MP_FIREWALL !== '0') {
@@ -557,7 +602,7 @@ export function createManager({ db, xray, queue, activeUsers, log, onRestart }) 
   };
   // Ключ и короткий id основного входа Reality для подписок и мостов; null — вход Vision
   const reality = () => { const k = get('reality_keys', null); try { return k && xray.detect().vision?.reality ? { pub: k.pub, sid: k.sid } : null } catch { return null } };
-  return { stateForAdmin, routes, warp, proto, egress, inbound, reality, soft, history, server, start, apply, keep };
+  return { stateForAdmin, routes, warp, proto, egress, inbound, reality, soft, history, server, start, apply, keep, basalt, gateSync: async () => { const s = snapshot(); return s.proto.basalt && gate.can(s) && gate.ready() ? gate.start(s) : { ok: true } } };
 }
 
 const SOFT_DAYS = 7;   // сколько Reality принимает старые ключи Vision после включения

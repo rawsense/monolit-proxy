@@ -71,3 +71,18 @@ test('ворота: без сборки или пока не запустили�
   await s.nodes.http({ method: 'GET', headers: {} }, {}, 'gate-amd64', h);
   assert.deepEqual(sent[1], [200, 'сборка ворот']);
 });
+
+test('на основном сервере: Basalt идёт на домен сервера по HTTP/3 во вход XHTTP, без запасного TCP; человек — клиент XHTTP', () => {
+  const s = setup(), u = s.users()[0];
+  Object.assign(s.srv, { basalt: { port: 443 }, xhttpPath: 'mainpath' });
+  const kit = s.db.prepare('SELECT id FROM kits LIMIT 1').get().id;
+  s.db.prepare("INSERT INTO kit_lines (kit_id, pos, name, out, via, proto) VALUES (?, 9, 'Швеция', 0, 0, 'basalt')").run(kit);
+  const c = s.nodes.render(TPL, u, s.srv, { basalt: true }).find((x) => x.remarks === 'Швеция'), ob = c.outbounds[0];
+  assert.deepEqual([ob.settings.vnext[0].address, ob.settings.vnext[0].port, ob.settings.vnext[0].users[0].id, ob.settings.vnext[0].users[0].flow], ['vpn.example.ru', 443, u.uuid, undefined]);
+  assert.deepEqual(ob.streamSettings, { network: 'xhttp', security: 'tls', tlsSettings: { serverName: 'vpn.example.ru', alpn: ['h3'], fingerprint: 'chrome' }, xhttpSettings: { path: '/mainpath', mode: 'stream-up' } });
+  assert.equal(c.basalt, undefined);
+  assert.ok(s.nodes.userKinds(u).includes('xhttp') && !s.nodes.userKinds(u).includes('basalt'));
+  // ворота выключили — подключение пропало из подписки
+  delete s.srv.basalt;
+  assert.equal(s.nodes.render(TPL, u, s.srv, { basalt: true }).some((x) => x.remarks === 'Швеция'), false);
+});
