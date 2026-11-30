@@ -124,3 +124,25 @@ test('нода с доменом: Vision наружу и Hysteria2 — толь�
   assert.equal(cfg.inbounds.find((i) => i.tag === 'vision').listen, '0.0.0.0');
   assert.equal(cfg.inbounds.find((i) => i.tag === 'hy2').port, 443);
 });
+
+test('агент ноды ходит на основной сервер через туннель: вход на 127.0.0.1 и выход к серверу её же ключом', () => {
+  const s = setup({ linkXh: 'lnk123' });
+  const cfg = s.nodes.nodeConfig(s.node(1));
+  const inb = cfg.inbounds.find((i) => i.tag === 'agent');
+  assert.deepEqual([inb.listen, inb.port, inb.protocol], ['127.0.0.1', 10086, 'socks']);
+  const ob = cfg.outbounds.find((o) => o.tag === 'agent');
+  assert.equal(ob.settings.vnext[0].address, 'vpn.example.ru'); assert.equal(ob.settings.vnext[0].users[0].id, '22222222-2222-4222-8222-222222222222');
+  assert.equal(ob.streamSettings.network, 'xhttp');
+  assert.deepEqual(cfg.routing.rules[0], { inboundTag: ['agent'], outboundTag: 'agent' });   // раньше правила «частные адреса — в блок»
+});
+
+test('сайт ноды: HTTP/2, только когда агент сказал, что страница его умеет', () => {
+  const s = setup();
+  const site = (info) => {
+    s.db.prepare("UPDATE nodes SET domain = 'ru.example.ru', info = ? WHERE id = 1").run(JSON.stringify(info));
+    const v = s.nodes.nodeConfig(s.node(1)).inbounds.find((i) => i.tag === 'vision');
+    return [v.streamSettings.tlsSettings.alpn, v.settings.fallbacks];
+  };
+  assert.deepEqual(site({ cert: 'ru.example.ru' }), [['http/1.1'], [{ dest: 8081 }]]);
+  assert.deepEqual(site({ cert: 'ru.example.ru', h2: true }), [['h2', 'http/1.1'], [{ alpn: 'h2', dest: 8082 }, { dest: 8081 }]]);
+});

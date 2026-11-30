@@ -15,6 +15,14 @@ ERR=""
 CERR=""
 CTRY=0
 
+# К основному серверу — через туннель Xray ноды (вход agent на 127.0.0.1:10086), как ходят люди: отдельный curl
+# раз в 30 секунд к тому же адресу и порту, что и туннель, — примета (30.11.2026). Входа ещё нет (старый конфиг)
+# или туннель не отвечает — напрямую, иначе нода со сломанным туннелем не получила бы исправленный конфиг
+mcurl() {
+  if grep -qsE '"tag": ?"agent"' "$CFG" && curl -x socks5h://127.0.0.1:10086 "$@"; then return 0; fi
+  curl "$@"
+}
+
 # Сертификат для домена ноды: certbot сам отвечает на проверку на порту 80 и сам продлевает
 cert() {
   local d=$1 now
@@ -43,10 +51,11 @@ MIRROR=0
 page() {
   local u=/etc/systemd/system/monolit-node-page.service
   command -v python3 >/dev/null || return 0
+  h2lib
   mkdir -p "$LIB/www"
-  [ -s "$LIB/www/index.html" ] || curl -fsS -m 20 "$MN_URL/page.html" -o "$LIB/www/index.html" || return 0
-  if [ ! -s "$LIB/mirror.py" ] || ! grep -qsF "mirror.py ${MN_URL%/s/_n} " "$u" || ! grep -qs -- '--redirect' "$LIB/mirror.py"; then
-    curl -fsS -m 20 "$MN_URL/mirror.py" -o "$DIR/mirror.new" && python3 -c "import ast,sys; ast.parse(open(sys.argv[1]).read())" "$DIR/mirror.new" 2>/dev/null || return 0
+  [ -s "$LIB/www/index.html" ] || mcurl -fsS -m 20 "$MN_URL/page.html" -o "$LIB/www/index.html" || return 0
+  if [ ! -s "$LIB/mirror.py" ] || ! grep -qsF "mirror.py ${MN_URL%/s/_n} " "$u" || ! grep -qs H2C_PORT "$LIB/mirror.py"; then
+    mcurl -fsS -m 20 "$MN_URL/mirror.py" -o "$DIR/mirror.new" && python3 -c "import ast,sys; ast.parse(open(sys.argv[1]).read())" "$DIR/mirror.new" 2>/dev/null || return 0
     install -m 644 "$DIR/mirror.new" "$LIB/mirror.py"
     cat > "$u" <<UNIT
 [Unit]
@@ -65,7 +74,20 @@ UNIT
     systemctl daemon-reload; systemctl enable monolit-node-page >/dev/null 2>&1; systemctl restart monolit-node-page >/dev/null 2>&1
   fi
   [ "$(systemctl is-active monolit-node-page 2>/dev/null)" = active ] && MIRROR=1 || MIRROR=0
+  H2=0
+  [ "$MIRROR" = 1 ] && grep -qs H2C_PORT "$LIB/mirror.py" && python3 -c 'import h2.connection' 2>/dev/null && H2=1
   http80
+}
+
+# HTTP/2 страницы: пакет python3-h2 из Ubuntu. Ставится один раз, неудача — новая попытка через 6 часов.
+# Поставился — страницу перезапустить: модуль она подхватывает при старте
+H2=0
+h2lib() {
+  python3 -c 'import h2.connection' 2>/dev/null && return 0
+  [ -n "$(find "$DIR/h2.try" -mmin -360 2>/dev/null)" ] && return 0
+  touch "$DIR/h2.try"
+  (timeout 300 apt-get update -y && DEBIAN_FRONTEND=noninteractive timeout 300 apt-get install -y python3-h2) >"$DIR/h2-install.log" 2>&1 || return 0
+  systemctl restart monolit-node-page >/dev/null 2>&1
 }
 
 # Порт 80, как у обычного сайта: перевод на https. Молчащий порт 80 рядом с сайтом на 443 — примета (29.11.2026).
@@ -122,7 +144,7 @@ selfupdate() {
   local want=$1 have
   have=$(sha256sum "$LIB/agent.sh" | cut -c1-16)
   [ -z "$want" ] || [ "$want" = "$have" ] && return 0
-  curl -fsS -m 20 "$MN_URL/agent.sh" -o "$DIR/agent.new" || return 0
+  mcurl -fsS -m 20 "$MN_URL/agent.sh" -o "$DIR/agent.new" || return 0
   [ "$(sha256sum "$DIR/agent.new" | cut -c1-16)" = "$want" ] && bash -n "$DIR/agent.new" || return 0
   install -m 755 "$DIR/agent.new" "$LIB/agent.sh" && exec "$LIB/agent.sh"
 }
@@ -139,7 +161,7 @@ set_url() {
   [ "$ALT" = "$1" ] && { ALT=""; rm -f "$DIR/url.alt"; }
   return 0
 }
-sync_to() { printf %s "$BODY" | curl -fsS -m 25 -X POST -H "x-node-key: $MN_KEY" -H 'content-type: application/json' --data-binary @- "$1/sync" -o "$DIR/resp" 2>"$DIR/curl.err"; }
+sync_to() { printf %s "$BODY" > "$DIR/body"; mcurl -fsS -m 25 -X POST -H "x-node-key: $MN_KEY" -H 'content-type: application/json' --data-binary @"$DIR/body" "$1/sync" -o "$DIR/resp" 2>"$DIR/curl.err"; }
 
 DOM=$(cat "$DIR/domain" 2>/dev/null || echo -)
 while true; do
@@ -159,7 +181,7 @@ while true; do
   ACTIVE=$(systemctl is-active xray 2>/dev/null)
   CERT=""
   if [ "$DOM" != "-" ]; then cert "$DOM" && { CERT=$DOM; page; }; fi
-  BODY="{\"v\":4,\"url\":\"$MN_URL\",\"mirror\":$MIRROR,\"sig\":\"$SIG\",\"xray\":\"$VER\",\"load\":\"$LOAD\",\"active\":\"$ACTIVE\",\"err\":\"$(printf %s "$ERR" | base64 -w0)\",\"cert\":\"$CERT\",\"cert_err\":\"$(printf %s "$CERR" | base64 -w0)\",\"stats\":[$STATS],\"ips\":{$IPS}}"
+  BODY="{\"v\":4,\"url\":\"$MN_URL\",\"mirror\":$MIRROR,\"h2\":$H2,\"sig\":\"$SIG\",\"xray\":\"$VER\",\"load\":\"$LOAD\",\"active\":\"$ACTIVE\",\"err\":\"$(printf %s "$ERR" | base64 -w0)\",\"cert\":\"$CERT\",\"cert_err\":\"$(printf %s "$CERR" | base64 -w0)\",\"stats\":[$STATS],\"ips\":{$IPS}}"
   USED=""
   if sync_to "$MN_URL"; then USED=$MN_URL
   elif [ -n "$ALT" ] && okurl "$ALT" && sync_to "$ALT"; then USED=$ALT; fi
@@ -169,7 +191,7 @@ while true; do
     # прежний адрес не ответил, запасной ответил: основной сервер переехал
     [ "$USED" != "$MN_URL" ] && set_url "$USED"
     # сервер называет себя иначе, чем мы к нему ходим (домен сменили, прежний оставили запасным): перейти, если новый отвечает
-    if okurl "${CUR:-}" && [ "$CUR" != "$MN_URL" ] && curl -fsS -m 10 -o /dev/null "$CUR/page.html"; then set_url "$CUR"; fi
+    if okurl "${CUR:-}" && [ "$CUR" != "$MN_URL" ] && mcurl -fsS -m 10 -o /dev/null "$CUR/page.html"; then set_url "$CUR"; fi
     # будущий адрес (домен меняют прямо сейчас) — запомнить запасным
     if okurl "${NEXT:-}" && [ "$NEXT" != "$MN_URL" ] && [ "$NEXT" != "$ALT" ]; then ALT=$NEXT; echo "$ALT" > "$DIR/url.alt"; fi
     case "${NDOM:--}" in *[!a-z0-9.-]*) NDOM=- ;; esac
