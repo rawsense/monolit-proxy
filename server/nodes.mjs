@@ -222,14 +222,14 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
           if (!srv.basalt || !srv.xhttpPath) continue;
           out.push(Object.assign(renderOne(parsed, 'vision', { user: lineUser(u, l), server: srv }, { remark: l.name, outbound: (ob) => {
             const v = ob.settings.vnext[0]; v.address = srv.domain; v.port = srv.basalt.port; delete v.users[0].flow;
-            ob.streamSettings = { network: 'xhttp', security: 'tls', tlsSettings: { serverName: srv.domain, alpn: ['h3'], fingerprint: 'chrome' }, xhttpSettings: { path: '/' + srv.xhttpPath, mode: 'stream-up' } };
+            ob.streamSettings = { network: 'xhttp', security: 'tls', tlsSettings: { serverName: srv.domain, alpn: ['h3'], fingerprint: 'chrome' }, xhttpSettings: { path: '/' + srv.xhttpPath, mode: 'stream-up', xmux: XMUX } };
           } }), { basalt: {} }));   // пометка для клиента: это Basalt, а не обычный XHTTP
           continue;
         }
         const uid = lineUuid(u.uuid, l.id), fp = srv.fp || 'firefox';
         const cfg = renderOne(parsed, 'vision', { user: lineUser(u, l), server: srv }, { remark: l.name, outbound: (ob) => {
           const v = ob.settings.vnext[0]; v.address = n.domain; v.port = 443; v.users[0].id = uid; delete v.users[0].flow;
-          ob.streamSettings = { network: 'xhttp', security: 'tls', tlsSettings: { serverName: n.domain, alpn: ['h3'], fingerprint: 'chrome' }, xhttpSettings: { path: '/' + n.xhttp_path, mode: 'auto' } };
+          ob.streamSettings = { network: 'xhttp', security: 'tls', tlsSettings: { serverName: n.domain, alpn: ['h3'], fingerprint: 'chrome' }, xhttpSettings: { path: '/' + n.xhttp_path, mode: 'auto', xmux: XMUX } };   // одно соединение QUIC на много запросов, как у браузера с сайтом: без xmux Xray открывал новое на каждое соединение приложения (запись с моста 01.12.2026: 20 рукопожатий за 30 с)
         } });
         // запасной путь, когда UDP душат: тот же вход XHTTP ноды, но по TCP внутри Reality. Ключ человека тот же
         if (!selfAddr(n.addr, ownCached())) {
