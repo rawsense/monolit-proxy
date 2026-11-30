@@ -277,6 +277,15 @@
         <label class="field" id="mp-pr-awg-ip-f" hidden><span class="label">Адрес AmneziaWG</span><select class="select" id="mp-pr-awg-ip"></select></label>
         <p class="mp-note">Выключенный вход пропадёт из подписок, когда приложения их обновят</p>
       </div>
+      <form class="mp-section mp-managed mp-form" id="mp-guard" novalidate>
+        <span class="t-label">Прямой вход по UDP</span>
+        <label class="choice"><input type="checkbox" role="switch" class="switch" name="on"><span>Только с моих адресов<small id="mp-guard-h">Hysteria2 и AmneziaWG этого сервера закрыты для остальных</small></span></label>
+        <div id="mp-guard-f">
+          <label class="field"><span class="label">Адреса <span class="opt">по одному в строке</span></span><textarea class="textarea" name="list" rows="3" spellcheck="false" autocomplete="off" placeholder="203.0.113.5 дом"></textarea></label>
+          <div class="btn-row"><button class="btn btn-ghost btn-sm" type="button" id="mp-guard-mine" hidden><span></span></button></div>
+        </div>
+        <div class="btn-row"><button class="btn btn-secondary" type="submit"><span>Сохранить</span></button></div>
+      </form>
     </div>
     <div class="mp-col">
       <form class="mp-section mp-managed mp-form" id="mp-socks" novalidate>

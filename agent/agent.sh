@@ -100,6 +100,28 @@ case "$cmd" in
     if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then ufw delete allow "$a1/$a2" 2>&1 | tail -1
     elif command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then firewall-cmd -q --permanent --remove-port="$a1/$a2" && firewall-cmd -q --reload; fi
     fin 0 ;;
+  guard)   # guard off | guard ПОРТЫ АДРЕСА — входы по UDP на этих портах только с этих адресов (server/guard.mjs)
+    # Своя цепочка в таблице raw: до подмены адресов Docker, поэтому действует и на AmneziaWG в контейнере.
+    # Внутренние сети и сам сервер проходят всегда. По IPv6 эти порты закрыты всем: адресов IPv6 в списке нет
+    g=MONOLIT_GUARD
+    guard_drop() { local t; for t in iptables ip6tables; do command -v $t >/dev/null || continue
+      $t -t raw -D PREROUTING -j $g 2>/dev/null; $t -t raw -F $g 2>/dev/null; $t -t raw -X $g 2>/dev/null; done; }
+    [ "$a1" = off ] && { guard_drop; fin 0; }
+    [[ "$a1" =~ ^[0-9]{1,5}(,[0-9]{1,5}){0,7}$ ]] && [[ "$a2" =~ ^[0-9./,]{7,1500}$ ]] && [ -z "$rest" ] || fin 2
+    command -v iptables >/dev/null || { echo "На сервере нет iptables"; fin 1; }
+    IFS=, read -ra ips <<<"$a2"
+    for ip in "${ips[@]}"; do [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$ ]] || fin 2; done
+    iptables -t raw -N $g 2>/dev/null; iptables -t raw -F $g || { echo "iptables: таблица raw недоступна"; fin 1; }
+    iptables -t raw -A $g -i lo -j RETURN
+    for ip in 127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 "${ips[@]}"; do iptables -t raw -A $g -s "$ip" -j RETURN || { guard_drop; echo "iptables не принял адрес $ip"; fin 1; }; done
+    iptables -t raw -A $g -p udp -m multiport --dports "$a1" -j DROP || { guard_drop; echo "iptables не принял порты"; fin 1; }
+    iptables -t raw -C PREROUTING -j $g 2>/dev/null || iptables -t raw -I PREROUTING -j $g || { guard_drop; fin 1; }
+    if command -v ip6tables >/dev/null && ip6tables -t raw -L -n >/dev/null 2>&1; then
+      ip6tables -t raw -N $g 2>/dev/null; ip6tables -t raw -F $g
+      ip6tables -t raw -A $g -i lo -j RETURN; ip6tables -t raw -A $g -p udp -m multiport --dports "$a1" -j DROP
+      ip6tables -t raw -C PREROUTING -j $g 2>/dev/null || ip6tables -t raw -I PREROUTING -j $g
+    fi
+    fin 0 ;;
   port-free)   # свободен ли порт (для SOCKS)
     num "$a1" || fin 2
     ss -Hltn "sport = :$a1" 2>/dev/null | grep -q . && { ss -Hltnp "sport = :$a1" | head -1; fin 1; } || fin 0 ;;

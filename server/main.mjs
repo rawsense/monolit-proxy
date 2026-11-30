@@ -10,6 +10,8 @@ import { createManager, PRESETS, agent, staleFwd, netsaveDue, alertPlan } from '
 import { createWatch, tgSend, tgFindChat, resolve4 } from './watch.mjs';
 import { createNodes } from './nodes.mjs';
 import { createAwg } from './awg.mjs';
+import { createGuard } from './guard.mjs';
+import { ownAddrs } from './nodes.mjs';
 import { createExits, parseProxy, checkProxy, flagOf } from './exits.mjs';
 import { createCf } from './cf.mjs';
 import { createClientLog, POST_MAX as CLOG_POST_MAX } from './clientlog.mjs';
@@ -66,6 +68,11 @@ const awg = createAwg({ db, log, agent, domain: () => getSetting(db, 'domain'), 
 const exits = createExits({ db, log });
 const cf = createCf({ db, log });   // A-запись домена в Cloudflare: меняется сама при переводе VPN на другой адрес
 const nodes = createNodes({ db, xray, log, dayOf, server: serverCtx, users, awg, exits });
+// прямой вход по UDP (Hysteria2, AmneziaWG этого сервера) только с адресов из списка и с нод: guard.mjs
+const guard = createGuard({ get: (k) => getSetting(db, k, ''), set: (k, v) => setSetting(db, k, v), agent, own: ownAddrs, log: (m) => log(m),
+  ports: () => { const d = xray.detect(), out = []; if (d.hy2?.port) out.push(d.hy2.port); try { if (awg.ready()) out.push(awg.conf().port) } catch {} return out },
+  nodes: () => db.prepare("SELECT addr FROM nodes WHERE addr != ''").all().map((n) => n.addr) });
+let guardVisitor = '';   // адрес того, кто открыл админку: его предлагаем добавить в список
 exits.migrate();
 xray.linkClients = nodes.linkClients;
 // у подключения с выходом свой ключ человека: mp-N-x<выход><d|b>
@@ -519,6 +526,7 @@ function stateForAdmin() {
     ...nodes.state(),
     exits: exits.state(),
     awg: awg.stateForAdmin(),
+    guard: guard.state(guardVisitor),
     users: users().map(u => ({ ...publicUser(u), url: subUrl(u) })),
     settings: { server_name: getSetting(db, 'server_name'), domain: getSetting(db, 'domain'), fp: getSetting(db, 'fp'), kinds: getSetting(db, 'kinds'), autoupdate: getSetting(db, 'autoupdate') === '1', support_url: getSetting(db, 'support_url'), update_hours: Number(getSetting(db, 'update_hours', '12')), login: getSetting(db, 'admin_login'),
       tg_token: getSetting(db, 'tg_token', ''), tg_chat: getSetting(db, 'tg_chat', '') },
@@ -551,7 +559,7 @@ async function adminApi(req, res, path) {
   if (/^\/api\/(nodes|kits|lines)(\/|$)/.test(path)) return nodes.api(req, res, path, { json, readBody, state: stateForAdmin, sync: () => queueSync({ full: true }), resolve: resolve4 });
 
   if (path === '/api/logout' && req.method === 'POST') { db.prepare('DELETE FROM sessions WHERE token = ?').run(cookie(req).mp_s); return send(res, 200, '{}', { 'set-cookie': `mp_s=; Path=${ADMIN}; Max-Age=0` }); }
-  if (path === '/api/state' && req.method === 'GET') return json(res, 200, stateForAdmin());
+  if (path === '/api/state' && req.method === 'GET') { guardVisitor = ipOf(req); return json(res, 200, stateForAdmin()); }
 
   if (path === '/api/users' && req.method === 'POST') {
     const b = await readBody(req), name = String(b.name || '').trim().slice(0, 40);
@@ -840,6 +848,7 @@ async function adminApi(req, res, path) {
   if (path === '/api/warp/license' && M === 'POST') return done(await mgr.warp.license((await readBody(req)).key));
   if (path === '/api/warp/check' && M === 'POST') { const r = await mgr.warp.check(); return json(res, r.warp ? 200 : 400, r.warp ? r : { error: r.error }); }
   if (path === '/api/proto' && M === 'PATCH') return done(await mgr.proto.set(await readBody(req)));
+  if (path === '/api/guard' && M === 'PATCH') { const r = await guard.save(await readBody(req)); if (r.error) return json(res, 400, { error: r.error }); guardVisitor = ipOf(req); return json(res, 200, stateForAdmin()); }
   if (path === '/api/awg' && M === 'PATCH') { const r = await awg.set(await readBody(req)); if (r.error) return json(res, 400, { error: r.error }); await queueSync({ full: true }); return json(res, 200, stateForAdmin()); }
   if (path === '/api/mtg' && M === 'POST') return done(await mgr.proto.mtg(!!(await readBody(req)).on));
   if ((mm = /^\/api\/history\/(\d+)(\/rollback)?$/.exec(path))) {
@@ -929,6 +938,8 @@ http.listen(Number(PORT), HOST, async () => {
   if (!activeTpl()) await checkTemplate();
   await queueSync({ full: true });
   // таймеры ставим до разбора установки: если он споткнётся, сверка и проверки всё равно пойдут
+  // правила фаервола не переживают перезагрузку сервера, а порты и адреса нод меняются: ставим при запуске и сверяем
+  guard.apply(true).catch((e) => log('прямой вход по UDP:', e.message)); setInterval(() => guard.apply().catch(() => {}), 5 * 60_000);
   setInterval(() => reconcile(), 5 * 60_000);
   setInterval(() => alerts().catch((e) => log('уведомления:', e.message)), 60_000);
   setTimeout(() => certLook().catch(() => {}), 90_000); setInterval(() => certLook().catch((e) => log('сертификат:', e.message)), 6 * 3600_000);

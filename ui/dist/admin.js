@@ -5275,7 +5275,38 @@ var qrcode = function() {
     sel.disabled = a.state === 'starting'
     clearInterval(awgPoll)
     if (a.state === 'starting' && !window.mpAdmin.demo()) awgPoll = setInterval(async () => { await window.mpAdmin.refresh(); paintAwg() }, 4000)
+    paintGuard()
   }
+  // ---------- прямой вход по UDP только с названных адресов ----------
+  const gForm = $('mp-guard')
+  const GUARD_DEMO = { on: false, list: '', ports: [443, 49850], nodes: 1, mine: '203.0.113.5' }
+  function paintGuard() {
+    const g = window.mpAdmin.state()?.guard || GUARD_DEMO, busyHere = gForm.contains(document.activeElement)
+    if (!busyHere) { gForm.on.checked = g.on; gForm.list.value = g.list }
+    $('mp-guard-f').hidden = !gForm.on.checked
+    $('mp-guard-h').textContent = !g.ports.length ? 'На этом сервере нет входов по UDP' : g.on ? `Открыт адресам из списка${g.nodes ? ' и нодам' : ''}, UDP ${g.ports.join(' и ')}` : 'Hysteria2 и AmneziaWG этого сервера закрыты для остальных'
+    const mine = $('mp-guard-mine'), has = gForm.list.value.split(/\n/).some((l) => l.trim().split(/\s+/)[0] === g.mine)
+    mine.hidden = !g.mine || has
+    mine.querySelector('span').textContent = 'Добавить мой адрес ' + g.mine
+  }
+  gForm.on.addEventListener('change', paintGuard)
+  gForm.list.addEventListener('input', paintGuard)
+  $('mp-guard-mine').addEventListener('click', () => {
+    const g = window.mpAdmin.state()?.guard || GUARD_DEMO, v = gForm.list.value.trim()
+    gForm.list.value = (v ? v + '\n' : '') + g.mine; paintGuard()
+  })
+  gForm.addEventListener('submit', (e) => {
+    e.preventDefault()
+    const body = { on: gForm.on.checked, list: gForm.list.value }
+    busy(gForm.querySelector('button[type=submit]'), async () => {
+      try {
+        if (window.mpAdmin.demo()) { const s = window.mpAdmin.state(); s.guard = { ...(s.guard || GUARD_DEMO), ...body }; window.mpAdmin.setState(s) }
+        else window.mpAdmin.setState(await window.mpAdmin.api('PATCH', 'api/guard', body))
+        document.activeElement?.blur(); paintGuard()
+        toast({ type: 'success', title: body.on ? 'Прямой вход по UDP только с ваших адресов' : 'Прямой вход по UDP открыт всем' })
+      } catch (err) { fail(err) }
+    })
+  })
   $('mp-pr-awg').addEventListener('change', async (e) => {
     const on = e.target.checked; e.target.disabled = true
     try {

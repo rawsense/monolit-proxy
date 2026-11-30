@@ -137,6 +137,8 @@ if [ "$ACTION" = uninstall ]; then
   docker network rm monolit-awg >>"$LOG" 2>&1 || true
   iptables -t nat -S POSTROUTING 2>/dev/null | grep -- "--comment monolit-awg" | sed "s/^-A/-D/" | while read -r r; do eval "iptables -t nat $r" 2>/dev/null || true; done
   systemctl disable --now monolit-agent.socket >>"$LOG" 2>&1 || true
+  # правила «прямой вход по UDP только с названных адресов» (agent.sh guard): без monolit их некому снять
+  for t in iptables ip6tables; do command -v $t >/dev/null || continue; $t -t raw -D PREROUTING -j MONOLIT_GUARD 2>/dev/null; $t -t raw -F MONOLIT_GUARD 2>/dev/null; $t -t raw -X MONOLIT_GUARD 2>/dev/null; done
   rm -f /etc/systemd/system/monolit-agent.socket /etc/systemd/system/monolit-agent@.service /usr/local/lib/monolit/agent.sh /usr/local/lib/monolit/update.sh /usr/local/lib/monolit/reconf.sh /usr/local/lib/monolit/netsave.sh
   restore_before
   [ -f /etc/sysctl.d/99-monolit.conf ] && rm -f /etc/sysctl.d/99-monolit.conf && info "BBR-настройки убраны, старые значения ядра вернутся после перезагрузки"

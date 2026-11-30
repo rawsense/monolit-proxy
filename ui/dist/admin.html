@@ -129,7 +129,7 @@ const DS_KEY = (k) => (document.documentElement.dataset.store ? document.documen
 })();
 </script>
 <script>document.documentElement.classList.add('js')</script>
-<script src="_/admin.js?v=d88964aeb2" defer></script>
+<script src="_/admin.js?v=4f072428d8" defer></script>
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="mp-mark" viewBox="0 0 24 24"><path d="M4.5 19 V10.5 Q4.5 6 8.25 6 Q12 6 12 10.5 V19 M12 10.5 Q12 6 15.75 6 Q19.5 6 19.5 10.5 V19" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/></symbol></svg>
@@ -370,6 +370,15 @@ const DS_KEY = (k) => (document.documentElement.dataset.store ? document.documen
         <label class="field" id="mp-pr-awg-ip-f" hidden><span class="label">Адрес AmneziaWG</span><select class="select" id="mp-pr-awg-ip"></select></label>
         <p class="mp-note">Выключенный вход пропадёт из подписок, когда приложения их обновят</p>
       </div>
+      <form class="mp-section mp-managed mp-form" id="mp-guard" novalidate>
+        <span class="t-label">Прямой вход по UDP</span>
+        <label class="choice"><input type="checkbox" role="switch" class="switch" name="on"><span>Только с моих адресов<small id="mp-guard-h">Hysteria2 и AmneziaWG этого сервера закрыты для остальных</small></span></label>
+        <div id="mp-guard-f">
+          <label class="field"><span class="label">Адреса <span class="opt">по одному в строке</span></span><textarea class="textarea" name="list" rows="3" spellcheck="false" autocomplete="off" placeholder="203.0.113.5 дом"></textarea></label>
+          <div class="btn-row"><button class="btn btn-ghost btn-sm" type="button" id="mp-guard-mine" hidden><span></span></button></div>
+        </div>
+        <div class="btn-row"><button class="btn btn-secondary" type="submit"><span>Сохранить</span></button></div>
+      </form>
     </div>
     <div class="mp-col">
       <form class="mp-section mp-managed mp-form" id="mp-socks" novalidate>
