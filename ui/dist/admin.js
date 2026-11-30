@@ -5962,9 +5962,8 @@ var qrcode = function() {
   const kit = () => S().kits.find((k) => k.id === kitId) || S().kits[0]
   // основной вход сервера переключён на Reality: подключение Vision этого сервера на деле Reality
   const label = (l) => !l.via && !l.out && l.proto === 'vision' && S().main?.reality ? PROTO.reality : PROTO[l.proto] || l.proto
-  // порт входа выбранного протокола — справа в заголовке поля, как «необязательно». e — нода, на которую приходит человек (0 — этот сервер)
+  // порт входа — справа в каждой строке раскрытого списка протоколов (data-meta). e — нода, на которую приходит человек (0 — этот сервер)
   const portOf = (p, e) => { const [t, n] = (e ? S().node_ports : S().main?.ports)?.[p] || []; return n ? `${t} ${n}` : '' }
-  const showPort = () => { $('ln-port').textContent = portOf(lForm.proto.value, Number(lForm.via.value) || Number(lForm.out.value)) }
   const chain = (l) => `<span class="mp-chain"><span class="mp-hops">${l.via ? esc(nodeName(l.via)) + icon('arrow-right') + esc(nodeName(l.out)) : esc(nodeName(l.out))}</span><span class="badge badge-mono">${label(l)}</span>${l.problem ? `<span class="badge badge-warning" data-tip="${esc(l.problem)}">не работает</span>` : ''}</span>`
   const lineRow = (l) => `<div class="alist-row mp-line${l.on ? '' : ' is-off'}" data-id="${l.id}">
       <button type="button" class="icon-btn icon-btn-sm mp-grip" aria-label="Переместить «${esc(l.name)}»">${icon('grip-vertical')}</button>
@@ -6029,8 +6028,7 @@ var qrcode = function() {
   const lForm = $('ln-form'), lineOf = (id) => kit().lines.find((l) => l.id === Number(id))
   function fillProto(keep) {
     const e = Number(lForm.via.value) || Number(lForm.out.value), list = e ? ['reality', 'xhttp', ...(node(e)?.domain ? ['vision', 'hy2'] : [])] : S().main.protos
-    setSelect(lForm.proto, list.map((p) => `<option value="${p}">${label({ proto: p, out: e, via: 0 })}</option>`).join(''), list.includes(keep) ? keep : list[0])
-    showPort()
+    setSelect(lForm.proto, list.map((p) => `<option value="${p}" data-meta="${portOf(p, e)}">${label({ proto: p, out: e, via: 0 })}</option>`).join(''), list.includes(keep) ? keep : list[0])
   }
   function fillVia(keep) {
     const out = Number(lForm.out.value), list = S().nodes.filter((n) => n.id !== out)
@@ -6039,7 +6037,7 @@ var qrcode = function() {
   let filling = false, lineExit = [0, 'direct']
   // AmneziaWG идёт мимо Xray: выход ему не задать
   const fillExit = () => window.mpExits?.fill(lForm.exit, lForm.exit_fail, lineExit[0], lineExit[1], 'Как у человека', lForm.proto.value === 'awg' ? 'Нельзя для AmneziaWG' : '')
-  lForm.proto.addEventListener('change', () => { showPort(); if (lForm.exit.options.length && !lForm.exit.disabled) lineExit = [Number(lForm.exit.value) || 0, lForm.exit_fail.value]; fillExit() })
+  lForm.proto.addEventListener('change', () => { if (lForm.exit.options.length && !lForm.exit.disabled) lineExit = [Number(lForm.exit.value) || 0, lForm.exit_fail.value]; fillExit() })
   function openLine(l) {
     lineId = l ? l.id : 0; filling = true
     $('ln-dlg-t').textContent = l ? 'Подключение' : 'Новое подключение'; $('ln-del').hidden = !l
