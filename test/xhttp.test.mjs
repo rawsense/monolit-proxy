@@ -45,10 +45,12 @@ test('вход ноды: XHTTP на внутреннем сокете, Reality �
   const s = setup(), l = s.line('Москва XHTTP', 0, 1, 'xhttp'), r = s.line('Москва Reality', 0, 1, 'reality');
   const cfg = s.nodes.nodeConfig(s.node(1));
   const inn = cfg.inbounds.find((i) => i.tag === 'in'), xh = cfg.inbounds.find((i) => i.tag === 'xh');
-  assert.deepEqual(inn.settings.fallbacks, [{ dest: XH_SOCK }]);
+  // адрес человека доходит до входа XHTTP строкой PROXY: без неё устройством у всех был 0.0.0.0
+  assert.deepEqual(inn.settings.fallbacks, [{ dest: XH_SOCK, xver: 1 }]);
+  assert.equal(xh.streamSettings.sockopt.acceptProxyProtocol, true);
   assert.equal(inn.port, 443);
   assert.equal(xh.listen, `${XH_SOCK},0666`); assert.equal(xh.port, undefined);   // наружу ничего нового
-  assert.deepEqual(xh.streamSettings, { network: 'xhttp', xhttpSettings: { path: '/' + s.node(1).xhttp_path } });
+  assert.deepEqual(xh.streamSettings, { network: 'xhttp', xhttpSettings: { path: '/' + s.node(1).xhttp_path }, sockopt: { acceptProxyProtocol: true } });
   // человек на XHTTP — без flow и только на входе XHTTP, на Reality — как раньше
   assert.deepEqual(xh.settings.clients.map((c) => [c.email, c.flow]), [[`mp-1-${l}`, undefined]]);
   assert.deepEqual(inn.settings.clients.map((c) => [c.email, c.flow]), [[`mp-1-${r}`, 'xtls-rprx-vision']]);

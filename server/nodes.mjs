@@ -296,11 +296,14 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
       api: { tag: 'api', listen: '127.0.0.1:10085', services: ['HandlerService', 'StatsService'] },
       stats: {},
       policy: { levels: { 0: { statsUserUplink: true, statsUserDownlink: true, statsUserOnline: true } } },
-      inbounds: [{ tag: 'in', listen: '0.0.0.0', port: 443, protocol: 'vless', ...sniff, settings: { clients, decryption: 'none', fallbacks: [{ dest: XH_SOCK }] },
+      inbounds: [{ tag: 'in', listen: '0.0.0.0', port: 443, protocol: 'vless', ...sniff, settings: { clients, decryption: 'none', fallbacks: [{ dest: XH_SOCK, xver: 1 }] },   // строка PROXY: вход xh узнаёт адрес человека, иначе видит сокет
         // с доменом Reality показывает проверяющему собственный сайт ноды: её же вход Vision с настоящим сертификатом
         streamSettings: { network: 'raw', security: 'reality', realitySettings: { dest: tls(n) ? `127.0.0.1:${VISION_PORT}` : `${n.mask}:443`, serverNames: [sni(n)], privateKey: n.priv, shortIds: [n.sid] } } },
       { tag: 'agent', listen: '127.0.0.1', port: AGENT_PORT, protocol: 'mixed', settings: { auth: 'noauth', udp: false } },
-      { tag: 'xh', listen: `${XH_SOCK},0666`, protocol: 'vless', ...sniff, settings: { clients: xh, decryption: 'none' }, streamSettings: { network: 'xhttp', xhttpSettings: { path: '/' + n.xhttp_path } } },
+      { tag: 'xh', listen: `${XH_SOCK},0666`, protocol: 'vless', ...sniff, settings: { clients: xh, decryption: 'none' }, streamSettings: { network: 'xhttp', xhttpSettings: { path: '/' + n.xhttp_path },
+        // адрес человека приходит строкой PROXY от входа Reality. Без неё у всех, кто ходит через ноду по XHTTP, устройством
+        // значился 0.0.0.0 («это как», 30.11.2026), и счёт устройств для них не работал
+        sockopt: { acceptProxyProtocol: true } } },
       ...(!tls(n) ? [] : [
         // Vision наружу (порт 8443) и Hysteria2 (UDP 443) — только когда в наборах есть такие подключения через эту ноду.
         // Иначе лишние открытые порты рядом с «сайтом» на 443 — примета (29.11.2026). Vision остаётся на 127.0.0.1: это сайт Reality
