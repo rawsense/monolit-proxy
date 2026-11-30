@@ -196,11 +196,14 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
   function forUser(u) { const d = detect(); return linesOf(kitOf(u).id).filter((l) => l.enabled && usable(l, d)) }
   // Кому из людей нужен пользователь на сервере AmneziaWG: у кого в наборе есть такое подключение
   const wantsAwg = (u) => forUser(u).some((l) => !entry(l) && l.proto === 'awg');
-  // opts.awg — клиент понимает AmneziaWG внутри JSON (monolit client); остальным такой конфиг не отдаём: он бы у них не заработал
+  // opts.awg — клиент понимает AmneziaWG внутри JSON (monolit client); остальным такой конфиг не отдаём: он бы у них не заработал.
+  // opts.hy2 — то же для Hysteria2, но причина другая: monolit client начинает соединение QUIC как Chrome, остальные —
+  // как библиотека quic-go. Чужой клиент на том же порту выдаёт сервер, поэтому Hysteria2 получает только свой
   function render(parsed, u, srv, opts = {}) {
     const out = [];
     for (const l of forUser(u)) {
       const e = entry(l), n = e && byId(e);
+      if (l.proto === 'hy2' && !opts.hy2) continue;
       if (!e && l.proto === 'awg') { const ob = opts.awg && awg.outbound(u); if (ob) out.push(renderOne(parsed, 'awg', { user: u, server: srv }, { remark: l.name, ob })); continue }
       const kind = !e ? l.proto : l.proto === 'hy2' ? 'hy2' : 'vision';
       if (!parsed.outbounds[kind]) continue;
@@ -221,8 +224,9 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
     }
     return out;
   }
+  // own — подключение только для monolit client (AmneziaWG, Hysteria2): в админке ссылка видна, в подписку ссылками не идёт
   function linkList(u, srv) {
-    const fp = srv.fp || 'firefox', d = srv.domain, out = [], push = (l, url) => out.push({ name: l.name, proto: !entry(l) && l.proto === 'vision' && srv.reality ? PROTO.reality : PROTO[l.proto], url });
+    const fp = srv.fp || 'firefox', d = srv.domain, out = [], push = (l, url) => out.push({ name: l.name, proto: !entry(l) && l.proto === 'vision' && srv.reality ? PROTO.reality : PROTO[l.proto], url, ...(l.proto === 'hy2' ? { own: true } : {}) });
     for (const l of forUser(u)) {
       const e = entry(l), n = e && byId(e), name = encodeURIComponent(l.name), lu = lineUser(u, l);
       // AmneziaWG: ссылка vpn:// для приложения AmneziaVPN. В общий список ссылок подписки она не идёт: другие приложения её не понимают

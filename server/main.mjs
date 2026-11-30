@@ -905,7 +905,9 @@ function subscription(req, res, tok, mode) {
   const asLinks = mode === 'links' || (mode === 'auto' && /v2rayn\b|nekobox|throne|shadowrocket/i.test(ua) && !/v2rayng/i.test(ua));
   if (asLinks) return send(res, 200, b64(info.configs.join('\n')), { ...headers, 'content-type': 'text/plain; charset=utf-8' });
   // AmneziaWG внутри JSON понимает только monolit client: остальным клиентам такой конфиг не отдаём
-  const body = st === 'active' && tpl ? nodes.render(tpl.parsed, u, ctx.server, { awg: /monolit-client\//i.test(ua) }) : [];
+  // Hysteria2 — тоже только ему: у чужих клиентов она видна по первому пакету (nodes.render)
+  const own = /monolit-client\//i.test(ua);
+  const body = st === 'active' && tpl ? nodes.render(tpl.parsed, u, ctx.server, { awg: own, hy2: own }) : [];
   return send(res, 200, JSON.stringify(body, null, 2), { ...headers, 'content-type': 'application/json; charset=utf-8' });
 }
 

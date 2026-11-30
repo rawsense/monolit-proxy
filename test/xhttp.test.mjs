@@ -59,6 +59,17 @@ test('вход ноды: XHTTP на внутреннем сокете, Reality �
   assert.deepEqual(rule.user.sort(), [`mp-1-${l}`, `mp-1-${r}`].sort());
 });
 
+test('Hysteria2 в подписке получает только monolit client', () => {
+  const s = setup(), u = s.users()[0];
+  s.db.prepare("UPDATE nodes SET domain = 'ru.example.ru', info = ? WHERE id = 1").run(JSON.stringify({ cert: 'ru.example.ru' }));
+  s.line('Москва udp', 0, 1, 'hy2'); s.line('Москва Reality', 0, 1, 'reality');
+  const tpl = { ...TPL, outbounds: { ...TPL.outbounds, hy2: '{"tag":"proxy","protocol":"hysteria","settings":{"address":"$DOMAIN","port":443,"version":2},"streamSettings":{"network":"hysteria","security":"tls","tlsSettings":{"serverName":"$DOMAIN","alpn":["h3"]},"hysteriaSettings":{"version":2,"auth":"$xray_shortIds_vrv"}}}' } };
+  const names = (opts) => s.nodes.render(tpl, u, s.srv, opts).map((c) => c.remarks);
+  assert.ok(names({ hy2: true }).includes('Москва udp'), 'своему клиенту не выдана: ' + names({ hy2: true }));
+  assert.deepEqual(names({}), names({ hy2: true }).filter((n) => n !== 'Москва udp'));
+  assert.ok(names({}).includes('Москва Reality'));
+});
+
 test('подписка через ноду: XHTTP внутри Reality ноды, соединения переиспользуются', () => {
   const s = setup(), l = s.line('Москва XHTTP', 0, 1, 'xhttp'), u = s.users()[0];
   const ob = s.nodes.render(TPL, u, s.srv).find((c) => c.remarks === 'Москва XHTTP').outbounds[0];

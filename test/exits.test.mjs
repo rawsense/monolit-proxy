@@ -115,7 +115,10 @@ test('основной сервер: выход у человека, у подк
   // в подписке у двух Vision одного человека разные ключи: без выхода — свой, с выходом — ключ на выход
   const u2 = db.prepare('SELECT * FROM users WHERE id = 2').get(), keys = nodes.userKeys(u2);
   assert.deepEqual(keys.map((k) => k.email).sort(), ['mp-2-x1d', 'mp-2-x2b']);
-  const ls = nodes.links(u2, { name: 'main', domain: 'vpn.example.com', fp: 'firefox', ports: { vision: 443, hy2: 8443 } });
+  const srv2 = { name: 'main', domain: 'vpn.example.com', fp: 'firefox', ports: { vision: 443, hy2: 8443 } };
+  const ls = nodes.linkList(u2, srv2).map((x) => x.url);
+  // Hysteria2 в подписку ссылками не идёт: она только для monolit client
+  assert.ok(!nodes.links(u2, srv2).some((s) => s.startsWith('hysteria2:')) && nodes.links(u2, srv2).length === ls.length - 1);
   const idOf = (name) => decodeURIComponent(/^\w+:\/\/([^@]+)@/.exec(ls.find((s) => s.endsWith('#' + name)))[1]);
   assert.equal(idOf('V'), u2.uuid);
   assert.equal(idOf('V2'), keys.find((k) => k.email === 'mp-2-x1d').uuid);
