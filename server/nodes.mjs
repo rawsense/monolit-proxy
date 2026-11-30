@@ -46,6 +46,12 @@ export function ownAddrs() {
   for (const list of Object.values(networkInterfaces())) for (const a of list || []) out.add(a.address);
   return out;
 }
+// Адрес ноды оказался адресом этого сервера. Так быть не может, а если случилось (ошибка 1.11.3), подключение
+// Reality или XHTTP через ноду увело бы людей напрямую на основной сервер — в обход моста, ради которого нода стоит.
+// 30.11.2026 это стоило адреса: домашний провайдер заблокировал его в тот же день. Такое подключение не выдаётся
+export const selfAddr = (addr, own) => !!addr && own.has(String(addr));
+let ownAt = 0, ownSet = new Set();
+const ownCached = () => { if (Date.now() - ownAt > 30000) { ownAt = Date.now(); ownSet = ownAddrs() } return ownSet };
 const SEEN = 100;                                              // секунд без отчёта — нода «не на связи»
 // Ключ человека на ноде — свой для каждого подключения: по нему нода понимает, куда его вести
 export const lineUuid = (uuid, lineId) => { const h = sha(`${uuid}:${lineId}`); return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}` };
@@ -127,6 +133,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
     if (!e) return LOCAL.includes(l.proto) && !!d[l.proto];
     const en = byId(e); if (!joined(en)) return false;
     if (!NODE_443.includes(l.proto) && !(NODE_TLS.includes(l.proto) && tls(en))) return false;
+    if (NODE_443.includes(l.proto) && selfAddr(en.addr, ownCached())) return false;   // к этим входам идут по адресу ноды
     return !l.via || (l.out ? joined(byId(l.out)) : !!d.vision);
   }
   const whyNot = (l, d) => {
@@ -134,6 +141,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
     const e = entry(l);
     if (!e) return 'На этом сервере выключен такой вход';
     if (!joined(byId(e))) return 'Нода ещё не подключилась';
+    if (NODE_443.includes(l.proto) && selfAddr(byId(e).addr, ownCached())) return 'Адрес ноды совпал с адресом этого сервера';
     if (!NODE_443.includes(l.proto) && !tls(byId(e))) return !byId(e).domain ? 'У ноды не задан домен' : (J(byId(e).info, {}).xray && !(J(byId(e).info, {}).v >= 2)) ? 'На ноде старый агент: запустите на ней команду для переустановки' : 'Нода ещё не выпустила сертификат';
     return 'Сервер, на который ведёт мост, недоступен';
   };

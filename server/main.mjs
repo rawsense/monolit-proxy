@@ -217,7 +217,7 @@ const altSvc = () => {
   if (Date.now() - altSvcAt > 15000) { altSvcAt = Date.now(); try { altSvcVal = altSvcOf(xray.detect()) } catch { altSvcVal = '' } }
   return altSvcVal;
 };
-const send = (res, code, body, headers = {}) => { const a = altSvc(); res.writeHead(code, { 'cache-control': 'no-store', server: 'nginx', ...(a ? { 'alt-svc': a } : {}), ...headers }); res.end(body); };
+const send = (res, code, body, headers = {}) => { const a = altSvc(); res.writeHead(code, { 'cache-control': 'no-store', server: 'nginx', ...(a ? { 'Alt-Svc': a } : {}), ...headers }); res.end(body); };
 // страница 404 слово в слово как у nginx с server_tokens off
 const NOT_FOUND = '<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n';
 const json = (res, code, obj) => send(res, code, JSON.stringify(obj), { 'content-type': 'application/json; charset=utf-8' });

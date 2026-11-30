@@ -4,7 +4,7 @@
 // Запуск: node --test --test-timeout=30000 --test-force-exit test/nodeaddr.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { nodeAddr } from '../server/nodes.mjs';
+import { nodeAddr, selfAddr } from '../server/nodes.mjs';
 
 const own = new Set(['127.0.0.1', '::1', '203.0.113.7']);
 
@@ -21,6 +21,12 @@ test('старый агент адрес не называет: через ту�
 test('нода за NAT называет частный адрес: верим адресу запроса, если он не наш', () => {
   assert.equal(nodeAddr('10.0.0.5', '198.51.100.20', own), '198.51.100.20');
   assert.equal(nodeAddr('10.0.0.5', '203.0.113.7', own), '');
+});
+
+test('адрес ноды, совпавший с адресом этого сервера, распознаётся: такое подключение не выдаётся', () => {
+  assert.equal(selfAddr('203.0.113.7', own), true);
+  assert.equal(selfAddr('198.51.100.20', own), false);
+  assert.equal(selfAddr('', own), false);
 });
 
 test('мусор вместо адреса и запрос по HTTP/3 адрес не меняют', () => {
