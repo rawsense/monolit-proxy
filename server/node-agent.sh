@@ -54,7 +54,7 @@ page() {
   h2lib
   mkdir -p "$LIB/www"
   [ -s "$LIB/www/index.html" ] || mcurl -fsS -m 20 "$MN_URL/page.html" -o "$LIB/www/index.html" || return 0
-  if [ ! -s "$LIB/mirror.py" ] || ! grep -qsF "mirror.py ${MN_URL%/s/_n} " "$u" || ! grep -qs AGENT_PROXY "$LIB/mirror.py"; then
+  if [ ! -s "$LIB/mirror.py" ] || ! grep -qsF "mirror.py ${MN_URL%/s/_n} " "$u" || ! grep -qs ALT_SVC "$LIB/mirror.py"; then
     mcurl -fsS -m 20 "$MN_URL/mirror.py" -o "$DIR/mirror.new" && python3 -c "import ast,sys; ast.parse(open(sys.argv[1]).read())" "$DIR/mirror.new" 2>/dev/null || return 0
     install -m 644 "$DIR/mirror.new" "$LIB/mirror.py"
     cat > "$u" <<UNIT

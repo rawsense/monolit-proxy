@@ -208,7 +208,16 @@ const mgr = createManager({ db, xray, queue, log, activeUsers: () => users().fil
 
 // ---------- HTTP ----------
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json' };
-const send = (res, code, body, headers = {}) => { res.writeHead(code, { 'cache-control': 'no-store', server: 'nginx', ...headers }); res.end(body); };
+// Alt-Svc: сайт сам объявляет HTTP/3, когда на сервере включён Hysteria2. Настоящий браузер идёт на сайт по QUIC
+// только после такого заголовка; без него выходило, что на сайт без HTTP/3 «браузеры» ходят по QUIC (30.11.2026).
+// Вид — как в документации nginx. Вход читается из конфига Xray не чаще раза в 15 с
+const altSvcOf = (d) => d?.hy2?.port ? `h3=":${d.hy2.port}"; ma=86400` : '';
+let altSvcAt = 0, altSvcVal = '';
+const altSvc = () => {
+  if (Date.now() - altSvcAt > 15000) { altSvcAt = Date.now(); try { altSvcVal = altSvcOf(xray.detect()) } catch { altSvcVal = '' } }
+  return altSvcVal;
+};
+const send = (res, code, body, headers = {}) => { const a = altSvc(); res.writeHead(code, { 'cache-control': 'no-store', server: 'nginx', ...(a ? { 'alt-svc': a } : {}), ...headers }); res.end(body); };
 // страница 404 слово в слово как у nginx с server_tokens off
 const NOT_FOUND = '<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n';
 const json = (res, code, obj) => send(res, code, JSON.stringify(obj), { 'content-type': 'application/json; charset=utf-8' });

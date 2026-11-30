@@ -7,10 +7,12 @@
 # Рядом с портом страницы (порт+1) — та же страница по HTTP/2 (h2c), если есть пакет python3-h2: сайт, который
 # в 2026 году не умеет HTTP/2, отличается от настоящего nginx уже на рукопожатии (30.11.2026)
 import http.client
+import json
 import socketserver
 import ssl
 import sys
 import threading
+import time
 from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -24,6 +26,24 @@ MAX_BODY = 64 * 1024 * 1024   # файл бэкапа при восстанов�
 HOP = {'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailers', 'transfer-encoding', 'upgrade', 'content-length', 'host'}
 CTX = ssl.create_default_context()
 AGENT_PROXY = ('127.0.0.1', 10086)   # вход agent в конфиге ноды (AGENT_PORT в nodes.mjs): socks и HTTP CONNECT
+XRAY_CONFIG = '/usr/local/etc/xray/config.json'
+ALT_SVC = 'h3=":443"; ma=86400'   # как в документации nginx
+_alt = [0.0, False]
+
+
+def alt_svc():
+    """Объявлять ли HTTP/3 (заголовок Alt-Svc): только когда на ноде есть вход Hysteria2 на UDP 443. Браузер идёт
+    на сайт по QUIC после такого заголовка; сайт без него, на который ходят по QUIC, — несостыковка (30.11.2026).
+    Заголовок основного сервера сюда не годится: у него свой Hysteria2, у ноды свой. Конфиг читаем раз в 15 с"""
+    now = time.monotonic()
+    if now - _alt[0] > 15:
+        _alt[0] = now
+        try:
+            with open(XRAY_CONFIG, encoding='utf-8') as f:
+                _alt[1] = any(i.get('protocol') == 'hysteria' and i.get('port') == 443 for i in json.load(f).get('inbounds', []))
+        except (OSError, ValueError, AttributeError):
+            _alt[1] = False
+    return [('Alt-Svc', ALT_SVC)] if _alt[1] else []
 
 
 def page():
@@ -32,7 +52,7 @@ def page():
             body = f.read()
     except OSError:
         body = b''
-    return 200, [('Content-Type', 'text/html; charset=utf-8'), ('Cache-Control', 'no-store')], body
+    return 200, [('Content-Type', 'text/html; charset=utf-8'), ('Cache-Control', 'no-store')] + alt_svc(), body
 
 
 def upstream():
@@ -66,9 +86,9 @@ def respond(method, path, headers, body):
         # с кодом 200, которую интерфейс пытался бы разобрать как ответ
         accept = next((v for k, v in headers if k.lower() == 'accept'), '')
         if method not in ('GET', 'HEAD') or 'json' in accept or '/api/' in path:
-            return 502, [('Content-Type', 'application/json; charset=utf-8')], '{"error":"Основной сервер не отвечает"}'.encode()
+            return 502, [('Content-Type', 'application/json; charset=utf-8')] + alt_svc(), '{"error":"Основной сервер не отвечает"}'.encode()
         return page()
-    return r.status, [(k, v) for k, v in r.getheaders() if k.lower() not in HOP and k.lower() not in ('date', 'server')], data
+    return r.status, [(k, v) for k, v in r.getheaders() if k.lower() not in HOP and k.lower() not in ('date', 'server', 'alt-svc')] + alt_svc(), data
 
 
 class Handler(BaseHTTPRequestHandler):
