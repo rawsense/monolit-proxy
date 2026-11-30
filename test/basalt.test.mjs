@@ -80,7 +80,7 @@ test('на основном сервере: Basalt идёт на домен се
   const c = s.nodes.render(TPL, u, s.srv, { basalt: true }).find((x) => x.remarks === 'Швеция'), ob = c.outbounds[0];
   assert.deepEqual([ob.settings.vnext[0].address, ob.settings.vnext[0].port, ob.settings.vnext[0].users[0].id, ob.settings.vnext[0].users[0].flow], ['vpn.example.ru', 443, u.uuid, undefined]);
   assert.deepEqual(ob.streamSettings, { network: 'xhttp', security: 'tls', tlsSettings: { serverName: 'vpn.example.ru', alpn: ['h3'], fingerprint: 'chrome' }, xhttpSettings: { path: '/mainpath', mode: 'stream-up' } });
-  assert.equal(c.basalt, undefined);
+  assert.deepEqual(c.basalt, {});   // пометка есть, запасного пути нет
   assert.ok(s.nodes.userKinds(u).includes('xhttp') && !s.nodes.userKinds(u).includes('basalt'));
   // ворота выключили — подключение пропало из подписки
   delete s.srv.basalt;
