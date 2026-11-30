@@ -5828,6 +5828,7 @@ var qrcode = function() {
     const t = Date.now() / 1000
     Object.assign(s, { main: { day: 41.2 * 1024 ** 3, protos: ['vision', 'hy2'], ports: { vision: ['TCP', 443], hy2: ['UDP', 443] } },
       node_ports: { reality: ['TCP', 443], xhttp: ['TCP', 443], vision: ['TCP', 8443], hy2: ['UDP', 443] },
+      sub_hosts: [{ id: 1, name: 'Москва', host: 'msk.example.ru' }],
       nodes: [{ id: 1, name: 'Москва', addr: '185.104.248.17', mask: 'ya.ru', joined: true, waiting: false, seen: t - 10, up: true, xray: '25.10.15', load: '0.04', xray_ok: true, err: '', online: 2, day: 7.8 * 1024 ** 3 },
         { id: 2, name: 'Германия', addr: '91.107.202.44', mask: 'ya.ru', joined: true, waiting: false, seen: t - 7200, up: false, xray: '25.9.11', load: '', xray_ok: true, err: '', online: 0, day: 0 }],
       kits: [{ id: 1, name: 'Обычный', is_default: true, users: 0, lines: [{ id: 1, name: 'aeza Vision', out: 0, via: 0, proto: 'vision', on: true, problem: '' }, { id: 2, name: 'aeza Hysteria2', out: 0, via: 0, proto: 'hy2', on: true, problem: '' }] },
@@ -5990,6 +5991,7 @@ var qrcode = function() {
 
   // ---------- подписки ----------
   let kitId = 0, tabsHtml = ''
+  let viaFill = false   // список адресов заполняется из состояния: это не выбор человека
   const kit = () => S().kits.find((k) => k.id === kitId) || S().kits[0]
   // основной вход сервера переключён на Reality: подключение Vision этого сервера на деле Reality
   const label = (l) => !l.via && !l.out && l.proto === 'vision' && S().main?.reality ? PROTO.reality : PROTO[l.proto] || l.proto
@@ -6018,6 +6020,15 @@ var qrcode = function() {
     if (document.activeElement !== $('kit-name')) $('kit-name').value = k.name
     if (document.activeElement !== $('kit-title')) $('kit-title').value = k.title || ''
     if (document.activeElement !== $('kit-support')) $('kit-support').value = k.support_url || ''
+    // адрес ссылки на подписку: выбирать есть из чего, только когда у какой-нибудь ноды своя страница
+    const hosts = S().sub_hosts || [], via = $('kit-via'), main = S().settings.domain
+    $('kit-via-f').hidden = !hosts.length
+    if (hosts.length && document.activeElement !== via) {
+      const cur = k.sub_via === '0' ? '0' : String((hosts.find((x) => x.host === k.sub_host) || hosts[0]).id)
+      viaFill = true
+      setSelect(via, hosts.map((x) => `<option value="${x.id}" data-meta="${esc(x.name)}">${esc(x.host)}</option>`).join('') + `<option value="0" data-meta="${esc(S().settings.server_name)}">${esc(main)}</option>`, cur)
+      viaFill = false
+    }
     $('kit-def').checked = k.is_default; $('kit-def').disabled = k.is_default
     const mine = s.users.filter((u) => u.kit === k.id)
     put($('kit-avs'), mine.slice(0, 3).map((u) => `<span class="avatar avatar-md" data-hue="${u.id % 6 + 1}">${esc(u.name.trim()[0]?.toUpperCase() || '?')}</span>`).join('') + (mine.length > 3 ? `<span class="avatar avatar-md avatar-more">+${mine.length - 3}</span>` : '') || '<span class="mp-note">Никого</span>')
@@ -6033,6 +6044,7 @@ var qrcode = function() {
     busy(e.target.querySelector('[type=submit]'), async () => { try { const r = await call('POST', 'api/kits', { name }); kitId = r.kit; $('kit-dlg').close(); paintSubs() } catch (err) { fail(err) } })
   })
   $('kit-name').addEventListener('change', async (e) => { const v = e.target.value.trim(); if (!v) { e.target.value = kit().name; return } try { await call('PATCH', 'api/kits/' + kitId, { name: v }) } catch (err) { fail(err) } })
+  $('kit-via').addEventListener('change', async (e) => { if (viaFill) return; try { await call('PATCH', 'api/kits/' + kitId, { sub_via: e.target.value }) } catch (err) { fail(err) } })
   for (const [id, key] of [['kit-title', 'title'], ['kit-support', 'support_url']])
     $(id).addEventListener('change', async (e) => { const v = e.target.value.trim(); e.target.value = v; try { await call('PATCH', 'api/kits/' + kitId, { [key]: v }) } catch (err) { fail(err) } })
   $('kit-def').addEventListener('change', async (e) => { if (!e.target.checked) return; try { await call('PATCH', 'api/kits/' + kitId, { is_default: true }) } catch (err) { e.target.checked = false; fail(err) } })

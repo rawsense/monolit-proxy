@@ -102,6 +102,8 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
   // как подписка называется в приложениях и куда ведёт кнопка «Поддержка»: пусто — имя сервера и общая ссылка
   if (!db.prepare('PRAGMA table_info(kits)').all().some((c) => c.name === 'title')) db.exec("ALTER TABLE kits ADD COLUMN title TEXT NOT NULL DEFAULT ''");
   if (!db.prepare('PRAGMA table_info(kits)').all().some((c) => c.name === 'support_url')) db.exec("ALTER TABLE kits ADD COLUMN support_url TEXT NOT NULL DEFAULT ''");
+  // через какой сервер раздаётся ссылка на подписку набора: '' — сам (нода со страницей, если есть), '0' — этот сервер, иначе id ноды
+  if (!db.prepare('PRAGMA table_info(kits)').all().some((c) => c.name === 'sub_via')) db.exec("ALTER TABLE kits ADD COLUMN sub_via TEXT NOT NULL DEFAULT ''");
   if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'kit_id')) db.exec('ALTER TABLE users ADD COLUMN kit_id INTEGER NOT NULL DEFAULT 0');
   // Первая версия с наборами: что раньше включалось галочками «Протоколы в подписке», становится набором «Обычный» с теми же названиями
   if (!db.prepare('SELECT 1 FROM kits').get()) {
@@ -397,7 +399,8 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
       nodes: all().map((n) => { const i = J(n.info, {}), on = online.get(n.id);
         return { id: n.id, name: n.name, addr: n.addr, mask: n.mask, domain: n.domain, ru_direct: !!n.ru_direct, tls: tls(n), cert_err: n.domain && !tls(n) ? i.cert_err || '' : '', old_agent: joined(n) && !!n.seen_at && !!i.xray && !(i.v >= 2), joined: joined(n), waiting: !!n.join_hash, seen: n.seen_at, up: joined(n) && t - n.seen_at < SEEN, xray: i.xray || '', load: i.load || '', xray_ok: i.active !== false, err: i.err || '',
           online: on && t - on.at < SEEN ? Object.keys(on.ips).length : 0, day: dayBytes(n.id) } }),
-      kits: kits().map((k) => ({ id: k.id, name: k.name, title: k.title, support_url: k.support_url, is_default: k.id === def.id, users: count.filter((c) => c.kit_id === k.id || (k.id === def.id && !kits().some((x) => x.id === c.kit_id))).reduce((s, c) => s + c.n, 0),
+      sub_hosts: subHosts(),
+      kits: kits().map((k) => ({ id: k.id, name: k.name, title: k.title, support_url: k.support_url, sub_via: k.sub_via || '', sub_host: subHost(k), is_default: k.id === def.id, users: count.filter((c) => c.kit_id === k.id || (k.id === def.id && !kits().some((x) => x.id === c.kit_id))).reduce((s, c) => s + c.n, 0),
         lines: linesOf(k.id).map((l) => ({ id: l.id, name: l.name, out: l.out, via: l.via, proto: l.proto, on: !!l.enabled, exit: l.exit_id, exit_fail: l.exit_fail, problem: whyNot(l, d) })) })),
       online: o,
     };
@@ -405,7 +408,16 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
   // Ноды, по домену которых открываются админка и подписки этого сервера (страница ноды пересылает запросы сюда)
   // Домен ноды, через которую раздаются ссылки на подписки: первая подключённая нода со своей страницей. Постоянно,
   // без оглядки на «была на связи минуту назад»: иначе ссылка у человека менялась бы при каждом перезапуске ноды
-  const subHost = () => all().find((n) => joined(n) && tls(n) && J(n.info, {}).mirror)?.domain || '';
+  // У набора можно выбрать сервер для ссылки сам (kit.sub_via): '0' — основной, id — конкретная нода. Выбранная нода
+  // осталась без страницы — возвращаемся к правилу по умолчанию, ссылка не должна вести в никуда
+  const paged = (n) => joined(n) && tls(n) && !!J(n.info, {}).mirror;
+  const subHosts = () => all().filter(paged).map((n) => ({ id: n.id, name: n.name, host: n.domain }));
+  const subHost = (kit) => {
+    const v = String(kit?.sub_via ?? '');
+    if (v === '0') return '';
+    const own = v && byId(v);
+    return (own && paged(own) ? own : all().find(paged))?.domain || '';
+  };
   const mirrors = () => all().filter((n) => joined(n) && tls(n) && J(n.info, {}).mirror && now() - n.seen_at < SEEN).map((n) => ({ name: n.name, host: n.domain }));
   const cleanName = (v, max) => String(v ?? '').trim().slice(0, max);
   function cleanLine(b, old) {
@@ -476,6 +488,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
         if (b.name !== undefined) db.prepare('UPDATE kits SET name = ? WHERE id = ?').run(cleanName(b.name, 24) || k.name, k.id);
         if (b.title !== undefined) db.prepare('UPDATE kits SET title = ? WHERE id = ?').run(cleanName(b.title, 40), k.id);
         if (b.support_url !== undefined) db.prepare('UPDATE kits SET support_url = ? WHERE id = ?').run(cleanName(b.support_url, 200), k.id);
+        if (b.sub_via !== undefined) { const v = String(b.sub_via); if (v !== '' && v !== '0' && !subHosts().some((x) => String(x.id) === v)) return bad('У этой ноды нет своей страницы'); db.prepare('UPDATE kits SET sub_via = ? WHERE id = ?').run(v, k.id) }
         if (b.is_default) { db.exec('UPDATE kits SET is_default = 0'); db.prepare('UPDATE kits SET is_default = 1 WHERE id = ?').run(k.id) }
         return ok();
       }

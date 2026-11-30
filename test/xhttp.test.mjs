@@ -161,3 +161,14 @@ test('ссылки на подписки раздаются через ноду 
   s.db.prepare('UPDATE nodes SET info = ?, seen_at = 1 WHERE id = 1').run(JSON.stringify({ cert: 'ru.example.ru', mirror: 1 }));
   assert.equal(s.nodes.subHost(), 'ru.example.ru');   // и не зависит от того, давно ли нода выходила на связь
 });
+
+test('адрес ссылки на подписку у набора: сам, основной сервер или выбранная нода; нода без страницы — правило по умолчанию', () => {
+  const s = setup();
+  s.db.prepare("UPDATE nodes SET domain = 'ru.example.ru', info = ? WHERE id = 1").run(JSON.stringify({ cert: 'ru.example.ru', mirror: 1 }));
+  assert.equal(s.nodes.subHost({ sub_via: '' }), 'ru.example.ru');
+  assert.equal(s.nodes.subHost({ sub_via: '0' }), '');                // основной сервер
+  assert.equal(s.nodes.subHost({ sub_via: '1' }), 'ru.example.ru');
+  assert.equal(s.nodes.subHost({ sub_via: '99' }), 'ru.example.ru');   // такой ноды нет
+  s.db.prepare('UPDATE nodes SET info = ? WHERE id = 1').run(JSON.stringify({ cert: 'ru.example.ru' }));
+  assert.equal(s.nodes.subHost({ sub_via: '1' }), '');                 // страницы не стало: ссылка не ведёт в никуда
+});
