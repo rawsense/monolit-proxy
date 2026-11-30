@@ -179,9 +179,11 @@ while true; do
   VER=$("$X" version 2>/dev/null | head -1 | awk '{print $2}')
   LOAD=$(cut -d' ' -f1 /proc/loadavg)
   ACTIVE=$(systemctl is-active xray 2>/dev/null)
+  # свой адрес: отчёт идёт через туннель, по адресу запроса основной сервер ноду больше не узнает
+  MYIP=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -1)
   CERT=""
   if [ "$DOM" != "-" ]; then cert "$DOM" && { CERT=$DOM; page; }; fi
-  BODY="{\"v\":4,\"url\":\"$MN_URL\",\"mirror\":$MIRROR,\"h2\":$H2,\"sig\":\"$SIG\",\"xray\":\"$VER\",\"load\":\"$LOAD\",\"active\":\"$ACTIVE\",\"err\":\"$(printf %s "$ERR" | base64 -w0)\",\"cert\":\"$CERT\",\"cert_err\":\"$(printf %s "$CERR" | base64 -w0)\",\"stats\":[$STATS],\"ips\":{$IPS}}"
+  BODY="{\"v\":4,\"ip\":\"$MYIP\",\"url\":\"$MN_URL\",\"mirror\":$MIRROR,\"h2\":$H2,\"sig\":\"$SIG\",\"xray\":\"$VER\",\"load\":\"$LOAD\",\"active\":\"$ACTIVE\",\"err\":\"$(printf %s "$ERR" | base64 -w0)\",\"cert\":\"$CERT\",\"cert_err\":\"$(printf %s "$CERR" | base64 -w0)\",\"stats\":[$STATS],\"ips\":{$IPS}}"
   USED=""
   if sync_to "$MN_URL"; then USED=$MN_URL
   elif [ -n "$ALT" ] && okurl "$ALT" && sync_to "$ALT"; then USED=$ALT; fi

@@ -6,6 +6,7 @@
 // и XHTTP внутри того же Reality; а если ноде задан домен и она выпустила сертификат — ещё Vision (порт 8443) и Hysteria2.
 import { createHash, generateKeyPairSync, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { networkInterfaces } from 'node:os';
 import { now, token, newUuid, getSetting, userState } from './db.mjs';
 import { renderOne } from './template.mjs';
 
@@ -27,6 +28,24 @@ const VISION_PORT = 8443;                                      // 443 на но�
 // адресу и порту, что и туннель, — примета (30.11.2026). Им же пользуется страница ноды (mirror.py, HTTP CONNECT):
 // mixed принимает и socks агента, и CONNECT. Вход только для самой ноды, на 127.0.0.1
 export const AGENT_PORT = 10086;
+
+// Адрес ноды для подписок. Раньше им был адрес, с которого пришёл отчёт агента. С 1.11.3 агент ходит через туннель Xray,
+// и отчёт приходит с адреса самого основного сервера: в подписках у Reality и XHTTP через ноду оказался адрес основного
+// сервера, подключения перестали работать (30.11.2026). Теперь нода называет адрес сама (said); за NAT он частный —
+// тогда годится адрес запроса, но только если он не наш собственный
+const PRIVATE_V4 = /^(10\.|127\.|0\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/;
+const isV4 = (s) => /^\d{1,3}(\.\d{1,3}){3}$/.test(s) && s.split('.').every((x) => Number(x) < 256);
+export function nodeAddr(said, from, own) {
+  said = String(said || ''); from = String(from || '').replace(/^::ffff:/, '');
+  if (isV4(said) && !PRIVATE_V4.test(said)) return said;
+  if (isV4(from) && !PRIVATE_V4.test(from) && !own.has(from)) return from;
+  return '';
+}
+export function ownAddrs() {
+  const out = new Set();
+  for (const list of Object.values(networkInterfaces())) for (const a of list || []) out.add(a.address);
+  return out;
+}
 const SEEN = 100;                                              // секунд без отчёта — нода «не на связи»
 // Ключ человека на ноде — свой для каждого подключения: по нему нода понимает, куда его вести
 export const lineUuid = (uuid, lineId) => { const h = sha(`${uuid}:${lineId}`); return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}` };
@@ -338,7 +357,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
       const [id, key] = String(req.headers['x-node-key'] || '').split('.'), n = byId(id);
       if (!n || !n.key_hash || !key || !same(sha(key), n.key_hash)) return text(403, 'нет такой ноды');
       const b = J(await h.readRaw(req, 4e6), null); if (!b) return text(400, 'плохой отчёт');
-      const ip = h.ipOf(req);
+      const ip = nodeAddr(b.ip, h.ipOf(req), ownAddrs());
       if (ip && ip !== n.addr) { db.prepare('UPDATE nodes SET addr = ? WHERE id = ?').run(ip, n.id); log(`нода «${n.name}»: адрес сменился на ${ip}`) }
       report(n, b);
       const cur = byId(n.id), cfg = JSON.stringify(nodeConfig(cur), null, 2), sig = sha(cfg).slice(0, 16);
