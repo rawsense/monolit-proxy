@@ -7,13 +7,15 @@
 //       Схема как в autoXRAY: Xray на 443 (Vision, Hysteria2), всё не-VPN он отдаёт nginx на внутренние сокеты
 //       с proxy_protocol. Там сайты (front), сайт домена VPN с админкой, подписками и XHTTP.
 //   node init.mjs include --domain d --port 7380 --admin-path p   — Xray уже настроен (autoXRAY): только админка в сайт домена
+//   node init.mjs http80                     — порт 80 доменов VPN: свой блок (сертификат и перевод на https), чужие блоки
+//                                              с этими именами убрать; файлы, где больше ничего нет, — строкой «off путь»
 //   node init.mjs warp --out файл.json        — регистрация в Cloudflare WARP, готовый выход wireguard для Xray
 // Бэкапы и откат делает install.sh.
 import { writeFileSync, readFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { register } from './warp.mjs';
 import { hyMasq } from './xray.mjs';
-import { scan, toSockets, toIp, realIp, includeIn, has80, fromSockets, fromIp, excludeFrom, realitySite, realityGroups, SOCK_H1, SOCK_H2 } from './nginx.mjs';
+import { scan, toSockets, toIp, realIp, includeIn, claimVpn80, fromSockets, fromIp, excludeFrom, realitySite, realityGroups, SOCK_H1, SOCK_H2 } from './nginx.mjs';
 
 const [cmd, ...rest] = process.argv.slice(2);
 const arg = (k, d = '') => { const i = rest.indexOf('--' + k); return i >= 0 && rest[i + 1] !== undefined && !rest[i + 1].startsWith('--') ? rest[i + 1] : d };
@@ -38,6 +40,14 @@ location /${xhttpPath} {
 }
 
 if (cmd === 'scan') { console.log(JSON.stringify(existsSync(NGINX) ? scan(NGINX) : [])); process.exit(0) }
+
+if (cmd === 'http80') {
+  const r = claimVpn80(NGINX, VPN_SITE, { roots: [ACME], last: ['/var/www/html'] });   // /var/www/html: сертификат autoXRAY продлевает acme.sh
+  if (!r) { console.log('none'); process.exit(0) }
+  for (const f of r.off) console.log('off ' + f);
+  for (const f of r.edited) console.log('edited ' + f);
+  console.log(r.changed ? 'changed' : 'same'); process.exit(0);
+}
 
 if (cmd === 'include') {
   const domain = arg('domain'), port = arg('port', '7380'), admin = arg('admin-path');
@@ -168,15 +178,7 @@ server {
     location / { proxy_pass http://127.0.0.1:${port}; proxy_set_header Host $host; proxy_set_header X-Real-IP $remote_addr; client_max_body_size 64k; }
 }
 `;
-  const n80 = own.filter((n) => !has80(NGINX, n, VPN_SITE));
-  if (n80.length) t += `server {
-    listen 80;
-    server_name ${n80.join(' ')};
-    location ^~ /.well-known/acme-challenge/ { root ${ACME}; try_files $uri @acme_old; }
-    location @acme_old { root /var/www/html; }   # сертификат autoXRAY продлевает acme.sh через эту папку
-    location / { return 301 https://$host$request_uri; }
-}
-`;
+  // порт 80 этих доменов пишет команда http80: install.sh зовёт её при каждом запуске, и при обновлении тоже
   writeFileSync(VPN_SITE, t);
 } else if (existsSync(VPN_SITE)) rmSync(VPN_SITE);   // все домены — сайты nginx, свой сайт не нужен (копия /etc/nginx у install.sh)
 

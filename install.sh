@@ -494,6 +494,26 @@ if [ "$NEED_APPLY" = 1 ]; then
   MP_APPLY_SIG=$SIG
 fi
 
+# Порт 80 доменов VPN: на нём выпуск сертификата и перевод на https, как у обычного сайта. При каждом запуске, и при
+# обновлении тоже: чужие блоки с этими именами (заглушки других установщиков) убираются, их файлы — в бэкапы.
+# Не получилось — nginx как был, установка идёт дальше: порт 80 не повод срывать обновление
+claim_80() {
+  local bk="$BK/nginx-$STAMP-before-http80.tgz" off="$BK/foreign-nginx-$STAMP" out f
+  tar czf "$bk" -C / etc/nginx || { warn "Не получилось сохранить копию nginx, порт 80 не трогаю"; return 0; }
+  back80() { tar xzf "$bk" -C /; nginx -t >>"$LOG" 2>&1 && systemctl reload nginx >>"$LOG" 2>&1; }
+  out=$(node_in -v /etc/nginx:/etc/nginx $([ -d /etc/letsencrypt/renewal ] && echo "-v /etc/letsencrypt/renewal:/etc/letsencrypt/renewal:ro") \
+    -e MP_NGINX_FILES="$(nginx_files | tr '\n' ':')" monolit-proxy node /app/server/init.mjs http80 2>>"$LOG") || { back80; warn "Порт 80 не настроился (подробности в $LOG)"; return 0; }
+  echo "$out" >>"$LOG"
+  case "$out" in *changed*) ;; *) return 0 ;; esac
+  for f in $(sed -n 's/^off //p' <<<"$out"); do
+    case "$f" in /etc/nginx/*) mkdir -p "$off"; mv "$f" "$off/" && ok "Заглушка другого установщика убрана из nginx: $f → $off/" ;; esac
+  done
+  for f in $(sed -n 's/^edited //p' <<<"$out"); do ok "Домен VPN убран из чужого блока на 80: $f"; done
+  if nginx -t >>"$LOG" 2>&1 && systemctl reload nginx >>"$LOG" 2>&1; then ok "Порт 80: перевод на https"
+  else back80; warn "nginx не принял порт 80, вернул как было (подробности в $LOG)"; fi
+}
+if has_nginx && [ "$MODE" != existing ] && [ -f /etc/nginx/conf.d/monolit-vpn.conf ]; then claim_80; fi
+
 # ================= 7. система =================
 if [ "$BBR" = 1 ]; then
   if [ -f /etc/sysctl.d/999-autoXRAY.conf ]; then ok "BBR уже включён (файл autoXRAY в /etc/sysctl.d)"

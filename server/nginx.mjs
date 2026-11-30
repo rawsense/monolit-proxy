@@ -2,9 +2,10 @@
 // Ищем блоки server, которые слушают 443 по IPv4, и переводим их:
 //   front — на внутренние сокеты (443 занимает Xray и отдаёт сайты обратно nginx, как в autoXRAY);
 //   ip2   — на первый IP (Xray занимает второй IP:443).
-// Остальное в файлах не трогаем: ни location, ни сертификаты, ни порт 80.
+// Остальное в файлах не трогаем: ни location, ни сертификаты. Исключение — домен VPN без своего сайта: он целиком
+// наш, вместе с портом 80 (claimVpn80).
 import { readFileSync, writeFileSync, readdirSync, statSync, realpathSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, basename } from 'node:path';
 
 export const SOCK_H1 = '/dev/shm/monolit-h1.sock';
 export const SOCK_H2 = '/dev/shm/monolit-h2.sock';
@@ -177,14 +178,78 @@ export function includeIn(dir, domain, inc = '/etc/nginx/monolit.conf') {
   return null;
 }
 
-// Есть ли уже сервер с этим именем на 80 (тогда свой блок для 80 не добавляем, чтобы не спорить за имя)
-export function has80(dir, domain, skip = '') {
+// ---------- порт 80 домена VPN ----------
+// Домен VPN без своего сайта на 443 целиком принадлежит monolit, вместе с портом 80: на 80 — выпуск сертификата и перевод
+// на https, как у обычного сайта. Блоки server других установщиков с этим именем (заглушка для сертификата, старый перевод)
+// спорили бы с нами за имя. Раньше мы им уступали, и на second осталась заглушка ручной установки, обрывавшая всё на 80
+// (30.11.2026). Теперь имя убираем из их server_name, блок без других имён — целиком. Файл, в котором кроме таких блоков
+// ничего нет, не правим, а отдаём в off: install.sh уносит его в бэкапы, как сайты autoXRAY. Вернёт всё uninstall.
+const SERVER_NAME = /(^|[;{\s])([ \t]*)server_name[ \t]+([^;]+);/;
+const LISTEN80 = /(?:^|[;{\s])listen[ \t]+(\S*:)?80[\s;]/;
+// путь, по которому nginx читает файл: ссылка в sites-enabled (её и выключаем) или сам файл в conf.d
+function loadedPath(dir, file) {
+  const d = join(dir, 'sites-enabled');
+  if (existsSync(d)) for (const e of readdirSync(d)) try { if (realpathSync(join(d, e)) === file) return join(d, e) } catch {}
+  return file;
+}
+export function claim80(dir, names) {
+  const edited = [], off = [];
   for (const file of siteFiles(dir)) {
-    if (file === skip) continue;
-    for (const b of serverBlocks(readFileSync(file, 'utf8')))
-      if (namesOf(b.body).includes(domain) && /(?:^|[;{\s])listen[ \t]+(\S*:)?80[\s;]/.test(b.body)) return true;
+    if (isVpnSite(file)) continue;
+    const text = readFileSync(file, 'utf8'); let out = '', pos = 0, kept = 0, hit = false;
+    for (const b of serverBlocks(text)) {
+      const ns = namesOf(b.body).filter(Boolean);
+      if (!ns.some((n) => names.includes(n))) { kept++; continue }
+      hit = true;
+      const rest = ns.filter((n) => !names.includes(n));
+      out += text.slice(pos, b.start);
+      if (rest.length) {
+        kept++;
+        out += text.slice(b.start, text.indexOf('{', b.start) + 1) + b.body.replace(SERVER_NAME, (m, pre, ind) => `${pre}${ind}server_name ${rest.join(' ')};`) + '}';
+      }
+      pos = b.end;
+    }
+    if (!hit) continue;
+    out += text.slice(pos);
+    if (!kept && !out.replace(/#[^\n]*/g, '').trim()) off.push(loadedPath(dir, file));
+    else { writeFileSync(file, out); edited.push(file) }
   }
-  return false;
+  return { edited, off };
+}
+// Папки, через которые certbot продлевает сертификаты этих доменов (способ webroot): файл проверки ищем и там,
+// иначе сертификат, выпущенный до monolit, перестал бы продлеваться
+export function acmeRoots(renewal, names) {
+  const out = [];
+  for (const n of names) {
+    let t = ''; try { t = readFileSync(join(renewal, basename(n) + '.conf'), 'utf8') } catch { continue }
+    for (const m of t.matchAll(/^[ \t]*webroot_path[ \t]*=[ \t]*(.+)$/gm)) out.push(...m[1].split(','));
+    const map = t.split(/^\[\[webroot_map\]\][ \t]*$/m)[1]?.split(/^\[/m)[0] || '';
+    for (const m of map.matchAll(/^[ \t]*[^=\s]+[ \t]*=[ \t]*(\S+)[ \t]*$/gm)) out.push(m[1]);
+  }
+  return [...new Set(out.map((p) => p.trim().replace(/,$/, '')).filter((p) => /^\/[\w./-]+$/.test(p)))];
+}
+// Блок порта 80: проверка сертификата по папкам по очереди, остальное — на https
+export function site80(names, roots) {
+  const [first, ...more] = roots;
+  let t = `server {\n    listen 80;\n    server_name ${names.join(' ')};\n    server_tokens off;\n    access_log off;\n`;
+  t += `    location ^~ /.well-known/acme-challenge/ { root ${first};${more.length ? ' try_files $uri @acme_1;' : ''} }\n`;
+  more.forEach((r, i) => { t += `    location @acme_${i + 1} { root ${r};${i + 1 < more.length ? ` try_files $uri @acme_${i + 2};` : ''} }\n` });
+  return t + '    location / { return 301 https://$host$request_uri; }\n}\n';
+}
+// Привести порт 80 доменов из сайта VPN (vpnFile) в порядок: свой блок заново, чужие блоки с этими именами — убрать.
+// roots — свои папки проверки сертификата (до папок certbot), last — после них (acme.sh autoXRAY)
+export function claimVpn80(dir, vpnFile, { roots = [], last = [], renewal = '/etc/letsencrypt/renewal' } = {}) {
+  if (!existsSync(vpnFile)) return null;
+  const text = readFileSync(vpnFile, 'utf8');
+  const site = serverBlocks(text).find((b) => b.body.includes(`unix:${SOCK_H1}`));
+  const names = site ? namesOf(site.body).filter(Boolean) : [];
+  if (!names.length) return null;
+  let out = '', pos = 0;
+  for (const b of serverBlocks(text)) if (LISTEN80.test(b.body)) { out += text.slice(pos, b.start).replace(/\n+$/, '\n'); pos = b.end }
+  out = (out + text.slice(pos)).replace(/\n*$/, '\n') + site80(names, [...new Set([...roots, ...acmeRoots(renewal, names), ...last])]);
+  const r = claim80(dir, names);
+  if (out !== text) writeFileSync(vpnFile, out);
+  return { names, changed: out !== text || r.edited.length > 0 || r.off.length > 0, ...r };
 }
 
 // server_name и в многострочном, и в однострочном блоке («server { listen 80; server_name a.ru; … }»)
