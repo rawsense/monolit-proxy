@@ -139,6 +139,52 @@ geo() {
   ) >/dev/null 2>&1 &
 }
 
+# Ворота (Basalt): вход по HTTP/3 на UDP 443 ноды вместо Hysteria2 в Xray. Посторонним отдают страницу ноды, людей
+# ведут во вход XHTTP Xray через его сокет. Основной сервер называет подпись ворот (сборка + настройки) последним
+# словом ответа, «-» — ворота не нужны. Сборку и настройки нода качает через него же
+GATE=0
+ARCH=amd64; case "$(uname -m)" in aarch64|arm64) ARCH=arm64 ;; esac
+GUNIT=/etc/systemd/system/monolit-node-gate.service
+# выключить — до смены конфига Xray: иначе его Hysteria2 не займёт UDP 443, пока порт держат ворота
+gate_off() {
+  GATE=0
+  [ -f "$GUNIT" ] || return 0
+  if [ "$(systemctl is-enabled monolit-node-gate 2>/dev/null)" = enabled ] || [ "$(systemctl is-active monolit-node-gate 2>/dev/null)" = active ]; then
+    systemctl disable --now monolit-node-gate >/dev/null 2>&1
+  fi
+  rm -f "$DIR/gate.sig"
+}
+# включить или обновить — после смены конфига Xray: порт к этому времени свободен
+gate_on() {
+  local want=$1
+  if [ "$want" != "$(cat "$DIR/gate.sig" 2>/dev/null)" ]; then
+    mcurl -fsS -m 120 "$MN_URL/gate-$ARCH" -o "$DIR/gate.new" || return 0
+    mcurl -fsS -m 20 -H "x-node-key: $MN_KEY" "$MN_URL/gate.json" -o "$DIR/gate.json.new" || return 0
+    head -c 4 "$DIR/gate.new" | grep -q ELF && grep -qs '"tunnel"' "$DIR/gate.json.new" || return 0
+    install -m 755 "$DIR/gate.new" "$LIB/monolit-gate" && install -m 600 "$DIR/gate.json.new" "$LIB/gate.json" || return 0
+    rm -f "$DIR/gate.new" "$DIR/gate.json.new"
+    if [ ! -f "$GUNIT" ]; then
+      cat > "$GUNIT" <<EOF
+[Unit]
+Description=monolit node gate (HTTP/3)
+After=network-online.target xray.service
+[Service]
+ExecStart=$LIB/monolit-gate -c $LIB/gate.json
+Restart=always
+RestartSec=3
+[Install]
+WantedBy=multi-user.target
+EOF
+      systemctl daemon-reload
+    fi
+    systemctl enable monolit-node-gate >/dev/null 2>&1; systemctl restart monolit-node-gate >/dev/null 2>&1
+    echo "$want" > "$DIR/gate.sig"
+    sleep 1
+  fi
+  [ "$(systemctl is-active monolit-node-gate 2>/dev/null)" = active ] && GATE=1 || GATE=0
+}
+[ "$(systemctl is-active monolit-node-gate 2>/dev/null)" = active ] && GATE=1
+
 # Новая версия агента приходит с основного сервера: проверяем синтаксис и перезапускаемся
 selfupdate() {
   local want=$1 have
@@ -180,18 +226,20 @@ while true; do
   LOAD=$(cut -d' ' -f1 /proc/loadavg)
   ACTIVE=$(systemctl is-active xray 2>/dev/null)
   # Hysteria2 включён — страница ноды объявляет HTTP/3 (Alt-Svc). Ей самой конфиг Xray не прочитать, ставим метку
-  if grep -qs '"protocol": *"hysteria"' "$CFG"; then : > "$LIB/h3"; else rm -f "$LIB/h3"; fi
+  if grep -qs '"protocol": *"hysteria"' "$CFG" || [ "$GATE" = 1 ]; then : > "$LIB/h3"; else rm -f "$LIB/h3"; fi
   # свой адрес: отчёт идёт через туннель, по адресу запроса основной сервер ноду больше не узнает
   MYIP=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -1)
   CERT=""
   if [ "$DOM" != "-" ]; then cert "$DOM" && { CERT=$DOM; page; }; fi
-  BODY="{\"v\":4,\"ip\":\"$MYIP\",\"url\":\"$MN_URL\",\"mirror\":$MIRROR,\"h2\":$H2,\"sig\":\"$SIG\",\"xray\":\"$VER\",\"load\":\"$LOAD\",\"active\":\"$ACTIVE\",\"err\":\"$(printf %s "$ERR" | base64 -w0)\",\"cert\":\"$CERT\",\"cert_err\":\"$(printf %s "$CERR" | base64 -w0)\",\"stats\":[$STATS],\"ips\":{$IPS}}"
+  BODY="{\"v\":5,\"gate\":$GATE,\"arch\":\"$ARCH\",\"ip\":\"$MYIP\",\"url\":\"$MN_URL\",\"mirror\":$MIRROR,\"h2\":$H2,\"sig\":\"$SIG\",\"xray\":\"$VER\",\"load\":\"$LOAD\",\"active\":\"$ACTIVE\",\"err\":\"$(printf %s "$ERR" | base64 -w0)\",\"cert\":\"$CERT\",\"cert_err\":\"$(printf %s "$CERR" | base64 -w0)\",\"stats\":[$STATS],\"ips\":{$IPS}}"
   USED=""
   if sync_to "$MN_URL"; then USED=$MN_URL
   elif [ -n "$ALT" ] && okurl "$ALT" && sync_to "$ALT"; then USED=$ALT; fi
   if [ -n "$USED" ]; then
     : > "$DIR/spool"
-    read -r NEW NDOM ASIG CUR NEXT _ < <(head -n 1 "$DIR/resp" | tr -d '\r')
+    read -r NEW NDOM ASIG CUR NEXT GSIG _ < <(head -n 1 "$DIR/resp" | tr -d '\r')
+    case "${GSIG:--}" in *[!a-f0-9]*|"") GSIG=- ;; esac
+    [ "$GSIG" = "-" ] && gate_off
     # прежний адрес не ответил, запасной ответил: основной сервер переехал
     [ "$USED" != "$MN_URL" ] && set_url "$USED"
     # сервер называет себя иначе, чем мы к нему ходим (домен сменили, прежний оставили запасным): перейти, если новый отвечает
@@ -211,6 +259,7 @@ while true; do
         ERR=$(printf %s "$OUT" | tail -n 3)
       fi
     fi
+    [ "$GSIG" != "-" ] && gate_on "$GSIG"
     geo
     selfupdate "${ASIG:-}"
   fi

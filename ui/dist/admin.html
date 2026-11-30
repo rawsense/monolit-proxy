@@ -129,7 +129,7 @@ const DS_KEY = (k) => (document.documentElement.dataset.store ? document.documen
 })();
 </script>
 <script>document.documentElement.classList.add('js')</script>
-<script src="_/admin.js?v=18dff055a0" defer></script>
+<script src="_/admin.js?v=c9eea90c96" defer></script>
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="mp-mark" viewBox="0 0 24 24"><path d="M4.5 19 V10.5 Q4.5 6 8.25 6 Q12 6 12 10.5 V19 M12 10.5 Q12 6 15.75 6 Q19.5 6 19.5 10.5 V19" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/></symbol></svg>
@@ -666,6 +666,7 @@ const DS_KEY = (k) => (document.documentElement.dataset.store ? document.documen
       <label class="field"><span class="label">Название</span><input data-flag class="input" name="name" maxlength="24" autocomplete="off"></label>
       <label class="field"><span class="label">Домен <span class="opt">необязательно</span></span><input class="input" name="domain" placeholder="msk.example.ru" autocomplete="off" spellcheck="false" autocapitalize="none"><span class="hint" id="nd-s-dom-h"></span></label>
       <label class="field"><span class="label">Маскировка под сайт</span><input class="input" name="mask" autocomplete="off" spellcheck="false" autocapitalize="none"></label>
+      <label class="field" id="nd-s-udp-f" hidden><span class="label">Протокол на UDP 443</span><select class="select" name="udp"></select><span class="hint" id="nd-s-udp-h"></span></label>
       <label class="choice"><input type="checkbox" role="switch" class="switch" name="ru_direct"><span>Российские сайты напрямую<small>Для моста в России: выходят с адреса ноды, а не через зарубежный сервер</small></span></label>
     </form>
     <div class="mp-section">

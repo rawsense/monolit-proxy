@@ -5,7 +5,7 @@
 // мосту, если он есть, иначе к серверу. Вход на этом сервере — Vision, XHTTP или Hysteria2; вход на ноде — Reality,
 // и XHTTP внутри того же Reality; а если ноде задан домен и она выпустила сертификат — ещё Vision (порт 8443) и Hysteria2.
 import { createHash, generateKeyPairSync, randomBytes, timingSafeEqual } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import { now, token, newUuid, getSetting, userState } from './db.mjs';
 import { renderOne } from './template.mjs';
@@ -14,9 +14,11 @@ const sha = (s) => createHash('sha256').update(String(s)).digest('hex');
 const same = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && timingSafeEqual(x, y) };
 const J = (s, d) => { try { return JSON.parse(s) } catch { return d } };
 export const LINK = (id) => `mpn-${id}`;                       // клиент «нода → следующий сервер», в трафик людей не идёт
-export const PROTO = { vision: 'Vision', xhttp: 'XHTTP', hy2: 'Hysteria2', reality: 'Reality', awg: 'AmneziaWG' };
+// basalt — свой протокол: XHTTP по HTTP/3 через «ворота» на UDP 443 ноды, с запасным путём по TCP (тот же XHTTP
+// внутри Reality). Название для людей задаётся здесь, одной строкой, и в клиенте — одной: менять только их
+export const PROTO = { vision: 'Vision', xhttp: 'XHTTP', hy2: 'Hysteria2', reality: 'Reality', awg: 'AmneziaWG', basalt: 'Basalt' };
 const LOCAL = ['vision', 'xhttp', 'hy2', 'awg'];               // awg — не вход Xray: отдельный сервер AmneziaWG (awg.mjs)
-const NODE_TLS = ['vision', 'hy2'];                           // входы ноды, которым нужен её домен и сертификат
+const NODE_TLS = ['vision', 'hy2', 'basalt'];                           // входы ноды, которым нужен её домен и сертификат
 const NODE_443 = ['reality', 'xhttp'];                        // входы ноды на её 443 без домена
 // XHTTP на ноде: Reality отдаёт ему своих клиентов, приславших не Vision, а HTTP/2 (fallbacks). Наружу — только 443
 export const XH_SOCK = '/dev/shm/monolit-xh.sock';
@@ -98,6 +100,8 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
   if (!db.prepare('PRAGMA table_info(nodes)').all().some((c) => c.name === 'domain')) db.exec("ALTER TABLE nodes ADD COLUMN domain TEXT NOT NULL DEFAULT ''");
   if (!db.prepare('PRAGMA table_info(nodes)').all().some((c) => c.name === 'ru_direct')) db.exec('ALTER TABLE nodes ADD COLUMN ru_direct INTEGER NOT NULL DEFAULT 0');
   if (!db.prepare('PRAGMA table_info(nodes)').all().some((c) => c.name === 'xhttp_path')) db.exec("ALTER TABLE nodes ADD COLUMN xhttp_path TEXT NOT NULL DEFAULT ''");
+  // что слушает UDP 443 ноды: 'hy2' — вход Hysteria2 в Xray, 'basalt' — ворота. Порт один, протокол на нём тоже один
+  if (!db.prepare('PRAGMA table_info(nodes)').all().some((c) => c.name === 'udp')) db.exec("ALTER TABLE nodes ADD COLUMN udp TEXT NOT NULL DEFAULT 'hy2'");
   for (const r of db.prepare("SELECT id FROM nodes WHERE xhttp_path = ''").all()) db.prepare('UPDATE nodes SET xhttp_path = ? WHERE id = ?').run(xhPath(), r.id);
   // как подписка называется в приложениях и куда ведёт кнопка «Поддержка»: пусто — имя сервера и общая ссылка
   if (!db.prepare('PRAGMA table_info(kits)').all().some((c) => c.name === 'title')) db.exec("ALTER TABLE kits ADD COLUMN title TEXT NOT NULL DEFAULT ''");
@@ -134,6 +138,8 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
     const e = entry(l);
     if (!e) return LOCAL.includes(l.proto) && !!d[l.proto];
     const en = byId(e); if (!joined(en)) return false;
+    if (l.proto === 'hy2' && en.udp === 'basalt') return false;
+    if (l.proto === 'basalt' && !(en.udp === 'basalt' && J(en.info, {}).gate)) return false;   // ворота должны уже работать
     if (!NODE_443.includes(l.proto) && !(NODE_TLS.includes(l.proto) && tls(en))) return false;
     if (NODE_443.includes(l.proto) && selfAddr(en.addr, ownCached())) return false;   // к этим входам идут по адресу ноды
     return !l.via || (l.out ? joined(byId(l.out)) : !!d.vision);
@@ -143,6 +149,9 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
     const e = entry(l);
     if (!e) return 'На этом сервере выключен такой вход';
     if (!joined(byId(e))) return 'Нода ещё не подключилась';
+    if (l.proto === 'hy2' && byId(e).udp === 'basalt') return `На UDP 443 этой ноды включён ${PROTO.basalt}`;
+    if (l.proto === 'basalt' && byId(e).udp !== 'basalt') return `На UDP 443 этой ноды включён ${PROTO.hy2}`;
+    if (l.proto === 'basalt' && tls(byId(e)) && !J(byId(e).info, {}).gate) return gateReady() ? 'Ворота на ноде ещё не запустились' : 'В этой установке нет ворот: обновите сервер до свежего релиза';
     if (NODE_443.includes(l.proto) && selfAddr(byId(e).addr, ownCached())) return 'Адрес ноды совпал с адресом этого сервера';
     if (!NODE_443.includes(l.proto) && !tls(byId(e))) return !byId(e).domain ? 'У ноды не задан домен' : (J(byId(e).info, {}).xray && !(J(byId(e).info, {}).v >= 2)) ? 'На ноде старый агент: запустите на ней команду для переустановки' : 'Нода ещё не выпустила сертификат';
     return 'Сервер, на который ведёт мост, недоступен';
@@ -204,6 +213,22 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
     for (const l of forUser(u)) {
       const e = entry(l), n = e && byId(e);
       if (l.proto === 'hy2' && !opts.hy2) continue;
+      if (l.proto === 'basalt') {
+        // только monolit client: он начинает HTTP/3 как Chrome и умеет сам уйти на запасной путь
+        if (!opts.basalt || !e || !parsed.outbounds.vision) continue;
+        const uid = lineUuid(u.uuid, l.id), fp = srv.fp || 'firefox';
+        const cfg = renderOne(parsed, 'vision', { user: lineUser(u, l), server: srv }, { remark: l.name, outbound: (ob) => {
+          const v = ob.settings.vnext[0]; v.address = n.domain; v.port = 443; v.users[0].id = uid; delete v.users[0].flow;
+          ob.streamSettings = { network: 'xhttp', security: 'tls', tlsSettings: { serverName: n.domain, alpn: ['h3'], fingerprint: 'chrome' }, xhttpSettings: { path: '/' + n.xhttp_path, mode: 'auto' } };
+        } });
+        // запасной путь, когда UDP душат: тот же вход XHTTP ноды, но по TCP внутри Reality. Ключ человека тот же
+        if (!selfAddr(n.addr, ownCached())) {
+          const tcp = structuredClone(cfg.outbounds.find((o) => o.settings?.vnext));
+          tcp.settings.vnext[0].address = n.addr; tcp.streamSettings = xhttpStream(sni(n), fp, n, n.xhttp_path);
+          cfg.basalt = { tcp };
+        }
+        out.push(cfg); continue;
+      }
       if (!e && l.proto === 'awg') { const ob = opts.awg && awg.outbound(u); if (ob) out.push(renderOne(parsed, 'awg', { user: u, server: srv }, { remark: l.name, ob })); continue }
       const kind = !e ? l.proto : l.proto === 'hy2' ? 'hy2' : 'vision';
       if (!parsed.outbounds[kind]) continue;
@@ -231,6 +256,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
       const e = entry(l), n = e && byId(e), name = encodeURIComponent(l.name), lu = lineUser(u, l);
       // AmneziaWG: ссылка vpn:// для приложения AmneziaVPN. В общий список ссылок подписки она не идёт: другие приложения её не понимают
       if (!e && l.proto === 'awg') { const url = awg.vpnLink(u, l.name); if (url) out.push({ name: l.name, proto: PROTO.awg, url, own: true }); continue }
+      if (l.proto === 'basalt') continue;   // ссылкой не выражается: два пути под одним подключением
       if (e && l.proto === 'hy2') push(l, `hysteria2://${encodeURIComponent(lineUuid(u.hy2, l.id))}@${n.domain}:443?sni=${n.domain}&alpn=h3#${name}`);
       else if (e && l.proto === 'vision') push(l, `vless://${lineUuid(u.uuid, l.id)}@${n.domain}:${VISION_PORT}?encryption=none&security=tls&type=tcp&flow=xtls-rprx-vision&sni=${n.domain}&fp=${fp}#${name}`);
       else if (e && l.proto === 'xhttp') push(l, `vless://${lineUuid(u.uuid, l.id)}@${n.addr}:443?encryption=none&security=reality&type=xhttp&mode=auto&path=%2F${n.xhttp_path}&extra=${encodeURIComponent(JSON.stringify({ xmux: XMUX }))}&sni=${sni(n)}&fp=${fp}&pbk=${n.pub}&sid=${n.sid}#${name}`);
@@ -257,7 +283,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
       for (const l of byKit.get(kitOf(u).id) || []) {
         const email = `mp-${u.id}-${l.id}`;
         if (l.proto === 'hy2') hy2.push({ auth: lineUuid(u.hy2, l.id), email, level: 0 });
-        else if (l.proto === 'xhttp') xh.push({ id: lineUuid(u.uuid, l.id), email, level: 0 });
+        else if (l.proto === 'xhttp' || l.proto === 'basalt') xh.push({ id: lineUuid(u.uuid, l.id), email, level: 0 });
         else (l.proto === 'vision' ? vision : clients).push({ id: lineUuid(u.uuid, l.id), flow: 'xtls-rprx-vision', email, level: 0 });
         const e = exits.eff(u, l);
         if (l.via === n.id) { const k = `${l.out}|${exits.key(e)}`; route.set(k, (route.get(k) || []).concat(email)) }
@@ -341,7 +367,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
     for (const [email, v] of Object.entries(b.ips || {})) { const m = /^mp-(\d+)(?:-\d+)?$/.exec(email); if (m) Object.assign(ips[m[1]] ||= {}, v?.ips || {}) }
     online.set(n.id, { at: t, ips });
     const un = (v) => v ? Buffer.from(String(v), 'base64').toString('utf8').slice(0, 400) : '';
-    db.prepare('UPDATE nodes SET seen_at = ?, info = ? WHERE id = ?').run(t, JSON.stringify({ xray: String(b.xray || '').slice(0, 20), load: String(b.load || '').slice(0, 8), active: b.active === 'active', err: un(b.err), cert: cleanHost(b.cert), cert_err: un(b.cert_err), v: Number(b.v) || 1, mirror: Number(b.mirror) === 1, h2: Number(b.h2) === 1, url: String(b.url || '').slice(0, 200) }), n.id);
+    db.prepare('UPDATE nodes SET seen_at = ?, info = ? WHERE id = ?').run(t, JSON.stringify({ xray: String(b.xray || '').slice(0, 20), load: String(b.load || '').slice(0, 8), active: b.active === 'active', err: un(b.err), cert: cleanHost(b.cert), cert_err: un(b.cert_err), v: Number(b.v) || 1, mirror: Number(b.mirror) === 1, gate: Number(b.gate) === 1, h2: Number(b.h2) === 1, url: String(b.url || '').slice(0, 200) }), n.id);
   }
   // Кто сейчас подключён через ноды: добавляется к тем, кого видит Xray этого сервера
   function onlineMap() {
@@ -357,6 +383,24 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
   const nextBase = () => { const d = cleanHost(getSetting(db, 'next_domain', '')); return d && d !== server().domain ? `https://${d}/s/_n` : '' };
   // Все ноды, что на связи, уже получили будущий адрес? (отчёт пришёл после объявления)
   const announced = (since) => all().filter((n) => joined(n) && now() - n.seen_at < SEEN).every((n) => n.seen_at >= since && (J(n.info, {}).v || 1) >= 4);
+  // ---------- ворота ноды (Basalt) ----------
+  // Сборки ворот лежат рядом с сервером (их кладёт установка из выпуска), нода качает свою через основной сервер.
+  // Подпись = сборка + настройки: сменилось то или другое — агент ноды поставит заново и перезапустит
+  const GATE_DIR = process.env.MP_GATE_DIR ? new URL('file:///' + process.env.MP_GATE_DIR.replace(/\\/g, '/').replace(/\/?$/, '/')) : new URL('../gate/', import.meta.url);
+  const gateFile = (arch) => new URL(`monolit-gate-linux-${arch}`, GATE_DIR);
+  const gateShas = new Map();
+  const gateSha = (arch) => {
+    try {
+      const m = statSync(gateFile(arch)).mtimeMs, c = gateShas.get(arch);
+      if (c?.m === m) return c.sha;
+      const s = createHash('sha256').update(readFileSync(gateFile(arch))).digest('hex'); gateShas.set(arch, { m, sha: s }); return s;
+    } catch { return '' }
+  };
+  const gateReady = () => !!gateSha('amd64');
+  const gateConf = (n) => JSON.stringify({ listen: '0.0.0.0:443', cert: `/etc/letsencrypt/live/${n.domain}/fullchain.pem`, key: `/etc/letsencrypt/live/${n.domain}/privkey.pem`,
+    path: '/' + n.xhttp_path, tunnel: 'unix:' + XH_SOCK, proxy: true, page: 'http://127.0.0.1:8081' });
+  const gateSig = (n, arch) => n.udp === 'basalt' && tls(n) && gateSha(arch) ? sha(gateSha(arch) + gateConf(n)).slice(0, 16) : '-';
+
   const command = (tok) => `bash <(curl -fsSL ${base()}/install.sh) --join ${tok}`;
   async function http(req, res, sub, h) {
     const text = (code, body) => h.send(res, code, body, { 'content-type': 'text/plain; charset=utf-8' });
@@ -364,6 +408,13 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
     if (sub === 'agent.sh' && req.method === 'GET') return text(200, script('./node-agent.sh'));
     if (sub === 'mirror.py' && req.method === 'GET') return text(200, script('./node-mirror.py'));
     if (sub === 'page.html' && req.method === 'GET') return h.send(res, 200, PAGE, { 'content-type': 'text/html; charset=utf-8' });
+    const gm = /^gate-(amd64|arm64)$/.exec(sub);
+    if (gm && req.method === 'GET') { try { return h.send(res, 200, readFileSync(gateFile(gm[1])), { 'content-type': 'application/octet-stream' }) } catch { return text(404, 'not found') } }
+    if (sub === 'gate.json' && req.method === 'GET') {   // в настройках путь туннеля — только самой ноде, по её ключу
+      const [id, key] = String(req.headers['x-node-key'] || '').split('.'), n = byId(id);
+      if (!n || !n.key_hash || !key || !same(sha(key), n.key_hash)) return text(403, 'нет такой ноды');
+      return h.send(res, 200, gateConf(n), { 'content-type': 'application/json' });
+    }
     if (sub === 'join' && req.method === 'POST') {
       const tok = (await h.readRaw(req, 200)).trim();
       const n = tok.length >= 12 && db.prepare('SELECT * FROM nodes WHERE join_hash = ?').get(sha(tok));
@@ -383,7 +434,9 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
       const cur = byId(n.id), cfg = JSON.stringify(nodeConfig(cur), null, 2), sig = sha(cfg).slice(0, 16);
       // агент второй версии получает в первой строке ещё домен (для сертификата) и подпись свежего агента (обновится сам),
       // четвёртой — адрес этого сервера и адрес, на который он переезжает (смена домена): нода перейдёт сама
-      const head = b.v >= 4 ? `${sig} ${cur.domain || '-'} ${sha(script('./node-agent.sh')).slice(0, 16)} ${base()} ${nextBase() || '-'}`
+      // пятой — ещё подпись ворот («-» — ворота не нужны)
+      const head = b.v >= 5 ? `${sig} ${cur.domain || '-'} ${sha(script('./node-agent.sh')).slice(0, 16)} ${base()} ${nextBase() || '-'} ${gateSig(cur, b.arch === 'arm64' ? 'arm64' : 'amd64')}`
+        : b.v >= 4 ? `${sig} ${cur.domain || '-'} ${sha(script('./node-agent.sh')).slice(0, 16)} ${base()} ${nextBase() || '-'}`
         : b.v >= 2 ? `${sig} ${cur.domain || '-'} ${sha(script('./node-agent.sh')).slice(0, 16)}` : sig;
       return text(200, sig === b.sig ? head : `${head}\n${cfg}`);
     }
@@ -399,10 +452,12 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
       main: { day: Number(db.prepare('SELECT SUM(up + down) AS s FROM traffic_daily WHERE day = ?').get(dayOf(t))?.s || 0), protos: LOCAL.filter((k) => d[k]), reality: !!d.vision?.reality,
         // порты входов — для списка протоколов в админке: какой протокол на каком порту, помнить не нужно
         ports: { vision: ['TCP', d.vision?.port || 443], xhttp: ['TCP', 443], hy2: ['UDP', d.hy2?.port || 443], awg: ['UDP', d.awg?.port || 0] } },
-      node_ports: { reality: ['TCP', 443], xhttp: ['TCP', 443], vision: ['TCP', VISION_PORT], hy2: ['UDP', 443] },
+      node_ports: { reality: ['TCP', 443], xhttp: ['TCP', 443], vision: ['TCP', VISION_PORT], hy2: ['UDP', 443], basalt: ['UDP', 443] },
+      proto_names: PROTO,   // названия протоколов для интерфейса — отсюда, чтобы менять в одном месте
       nodes: all().map((n) => { const i = J(n.info, {}), on = online.get(n.id);
-        return { id: n.id, name: n.name, addr: n.addr, mask: n.mask, domain: n.domain, ru_direct: !!n.ru_direct, tls: tls(n), cert_err: n.domain && !tls(n) ? i.cert_err || '' : '', old_agent: joined(n) && !!n.seen_at && !!i.xray && !(i.v >= 2), joined: joined(n), waiting: !!n.join_hash, seen: n.seen_at, up: joined(n) && t - n.seen_at < SEEN, xray: i.xray || '', load: i.load || '', xray_ok: i.active !== false, err: i.err || '',
+        return { id: n.id, name: n.name, addr: n.addr, mask: n.mask, domain: n.domain, ru_direct: !!n.ru_direct, udp: n.udp === 'basalt' ? 'basalt' : 'hy2', gate: !!i.gate, tls: tls(n), cert_err: n.domain && !tls(n) ? i.cert_err || '' : '', old_agent: joined(n) && !!n.seen_at && !!i.xray && !(i.v >= 2), joined: joined(n), waiting: !!n.join_hash, seen: n.seen_at, up: joined(n) && t - n.seen_at < SEEN, xray: i.xray || '', load: i.load || '', xray_ok: i.active !== false, err: i.err || '',
           online: on && t - on.at < SEEN ? Object.keys(on.ips).length : 0, day: dayBytes(n.id) } }),
+      gate_ready: gateReady(),
       sub_hosts: subHosts(),
       kits: kits().map((k) => ({ id: k.id, name: k.name, title: k.title, support_url: k.support_url, sub_via: k.sub_via || '', sub_host: subHost(k), is_default: k.id === def.id, users: count.filter((c) => c.kit_id === k.id || (k.id === def.id && !kits().some((x) => x.id === c.kit_id))).reduce((s, c) => s + c.n, 0),
         lines: linesOf(k.id).map((l) => ({ id: l.id, name: l.name, out: l.out, via: l.via, proto: l.proto, on: !!l.enabled, exit: l.exit_id, exit_fail: l.exit_fail, problem: whyNot(l, d) })) })),
@@ -468,7 +523,9 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
           }
         }
         const ru = b.ru_direct !== undefined ? (b.ru_direct ? 1 : 0) : n.ru_direct;
-        db.prepare('UPDATE nodes SET name = ?, mask = ?, domain = ?, ru_direct = ? WHERE id = ?').run(name, mask, domain, ru, n.id); return ok({}, false);
+        const udp = b.udp !== undefined ? (b.udp === 'basalt' ? 'basalt' : 'hy2') : (n.udp || 'hy2');
+        if (udp === 'basalt' && n.udp !== 'basalt' && !gateReady()) return bad('В этой установке нет ворот: обновите сервер до свежего релиза');
+        db.prepare('UPDATE nodes SET name = ?, mask = ?, domain = ?, ru_direct = ?, udp = ? WHERE id = ?').run(name, mask, domain, ru, udp, n.id); return ok({}, false);
       }
       if (!m[2] && M === 'DELETE') {
         db.prepare('DELETE FROM kit_lines WHERE out = ? OR via = ?').run(n.id, n.id); db.prepare('DELETE FROM nodes WHERE id = ?').run(n.id); db.prepare('DELETE FROM node_daily WHERE node_id = ?').run(n.id);

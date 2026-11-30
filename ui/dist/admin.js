@@ -5815,7 +5815,8 @@ var qrcode = function() {
   const icons = () => window.lucide?.createIcons()
   const busy = async (btn, fn) => { btn.disabled = true; btn.classList.add('is-loading'); try { return await fn() } finally { btn.disabled = false; btn.classList.remove('is-loading') } }
   const plural = (n, a, b, c) => { const m = n % 10, h = n % 100; return m === 1 && h !== 11 ? a : m >= 2 && m <= 4 && (h < 10 || h >= 20) ? b : c }
-  const PROTO = { vision: 'Vision', xhttp: 'XHTTP', hy2: 'Hysteria2', reality: 'Reality', awg: 'AmneziaWG' }
+  // названия приходят с сервера (proto_names); здесь — запас для демо без сервера
+  const PROTO = new Proxy({ vision: 'Vision', xhttp: 'XHTTP', hy2: 'Hysteria2', reality: 'Reality', awg: 'AmneziaWG', basalt: 'Basalt' }, { get: (t, k) => A.state?.()?.proto_names?.[k] ?? t[k] })
   const named = (s) => esc(s).replace(/((?:\p{Regional_Indicator}{2})|\u{1F3F4}[\u{E0061}-\u{E007A}]+\u{E007F})\s*/gu, '<span class="mp-flag">$1</span>')
   const S = () => A.state()
   // разметку меняем, только когда она правда другая: обновление раз в минуту не сбивает фокус и перетаскивание
@@ -5827,7 +5828,7 @@ var qrcode = function() {
     if (s.kits) return
     const t = Date.now() / 1000
     Object.assign(s, { main: { day: 41.2 * 1024 ** 3, protos: ['vision', 'hy2'], ports: { vision: ['TCP', 443], hy2: ['UDP', 443] } },
-      node_ports: { reality: ['TCP', 443], xhttp: ['TCP', 443], vision: ['TCP', 8443], hy2: ['UDP', 443] },
+      node_ports: { reality: ['TCP', 443], xhttp: ['TCP', 443], vision: ['TCP', 8443], hy2: ['UDP', 443], basalt: ['UDP', 443] }, gate_ready: true,
       sub_hosts: [{ id: 1, name: 'Москва', host: 'msk.example.ru' }],
       nodes: [{ id: 1, name: 'Москва', addr: '185.104.248.17', mask: 'ya.ru', joined: true, waiting: false, seen: t - 10, up: true, xray: '25.10.15', load: '0.04', xray_ok: true, err: '', online: 2, day: 7.8 * 1024 ** 3 },
         { id: 2, name: 'Германия', addr: '91.107.202.44', mask: 'ya.ru', joined: true, waiting: false, seen: t - 7200, up: false, xray: '25.9.11', load: '', xray_ok: true, err: '', online: 0, day: 0 }],
@@ -5841,7 +5842,7 @@ var qrcode = function() {
   async function demoCall(method, path, b = {}) {
     await new Promise((r) => setTimeout(r, 300))
     const s = S(), kit = (id) => s.kits.find((k) => k.id === Number(id)), nm = (id) => id ? s.nodes.find((n) => n.id === id).name : s.settings.server_name
-    const line = (l, old = {}) => { const out = Number(l.out ?? old.out) || 0, via = Number(l.via ?? old.via) || 0, e = via || out, proto = e ? (['vision', 'hy2'].includes(l.proto ?? old.proto) && s.nodes.find((n) => n.id === e)?.domain ? (l.proto ?? old.proto) : (l.proto ?? old.proto) === 'xhttp' ? 'xhttp' : 'reality') : (l.proto in PROTO && l.proto !== 'reality' ? l.proto : old.proto && old.proto !== 'reality' ? old.proto : 'vision')
+    const line = (l, old = {}) => { const out = Number(l.out ?? old.out) || 0, via = Number(l.via ?? old.via) || 0, e = via || out, proto = e ? (['vision', 'hy2', 'basalt'].includes(l.proto ?? old.proto) && s.nodes.find((n) => n.id === e)?.domain ? (l.proto ?? old.proto) : (l.proto ?? old.proto) === 'xhttp' ? 'xhttp' : 'reality') : (l.proto in PROTO && l.proto !== 'reality' ? l.proto : old.proto && old.proto !== 'reality' ? old.proto : 'vision')
       return { ...old, out, via, proto, on: l.on ?? old.on ?? true, problem: '', name: String(l.name ?? old.name ?? '').trim() || (via ? `${nm(out)} через «${nm(via)}»` : e ? nm(out) : `${nm(0)} ${PROTO[proto]}`) } }
     let m, extra = {}
     if (path === 'api/nodes' && method === 'POST') {
@@ -5851,7 +5852,7 @@ var qrcode = function() {
     } else if ((m = /^api\/nodes\/(\d+)(\/token)?$/.exec(path))) {
       const n = s.nodes.find((x) => x.id === Number(m[1]))
       if (m[2]) extra = { command: `bash <(curl -fsSL https://${s.settings.domain}/s/_n/install.sh) --join 9Zp4nWc2kR8sDemo` }
-      else if (method === 'PATCH') { Object.assign(n, { name: b.name || n.name, mask: b.mask || n.mask, domain: b.domain ?? n.domain, ru_direct: !!b.ru_direct, tls: false, cert_err: '' }); if (n.domain) setTimeout(() => { n.tls = true; A.setState(s) }, 4000) }
+      else if (method === 'PATCH') { Object.assign(n, { name: b.name || n.name, mask: b.mask || n.mask, domain: b.domain ?? n.domain, ru_direct: !!b.ru_direct, udp: b.udp || n.udp || 'hy2', gate: (b.udp || n.udp) === 'basalt', tls: false, cert_err: '' }); if (n.domain) setTimeout(() => { n.tls = true; A.setState(s) }, 4000) }
       else { s.nodes = s.nodes.filter((x) => x !== n); s.kits.forEach((k) => { k.lines = k.lines.filter((l) => l.out !== n.id && l.via !== n.id) }) }
     } else if (path === 'api/kits/assign') { s.users.forEach((u) => { if (b.kits[u.id]) u.kit = Number(b.kits[u.id]) }) }
     else if (path === 'api/kits') { const k = { id: ++demoId, name: b.name, is_default: false, users: 0, lines: [] }; s.kits.push(k); extra = { kit: k.id } }
@@ -5938,8 +5939,11 @@ var qrcode = function() {
     $('nd-s-seen').textContent = n.up && n.seen ? 'отчёт ' + since(n.seen) + ' назад' : ''
     $('nd-s-err').hidden = !n.err; $('nd-s-err-t').textContent = n.err
     put($('nd-s-kv'), [['Занята', usage(n.id)], ['Xray', n.xray || 'нет данных'], ['В сети', n.up ? n.online : 'нет данных'], ['За сутки', n.day ? A.bytes(n.day) : '0'], ['Нагрузка', n.load || 'нет данных']].map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join(''))
-    if (form) { const f = $('nd-s-form'); f.name.value = n.name; f.mask.value = n.mask; f.domain.value = n.domain || ''; f.ru_direct.checked = !!n.ru_direct; window.fieldError?.(f.domain, ''); window.fieldError?.(f.mask, '') }
-    const h = $('nd-s-dom-h'); h.textContent = !n.domain ? '' : n.tls ? 'Сертификат выпущен, на ноде работают Vision и Hysteria2' : n.old_agent ? 'На ноде старый агент, он не умеет выпускать сертификат. Запустите на ней «Команду для переустановки»' : n.cert_err ? 'Сертификат не выпустился: ' + n.cert_err : 'Нода выпускает сертификат, это до минуты'
+    if (form) { const f = $('nd-s-form'); f.name.value = n.name; f.mask.value = n.mask; f.domain.value = n.domain || ''; f.ru_direct.checked = !!n.ru_direct; setSelect(f.udp, ['hy2', 'basalt'].map((p) => `<option value="${p}">${esc(PROTO[p])}</option>`).join(''), n.udp || 'hy2'); window.fieldError?.(f.domain, ''); window.fieldError?.(f.mask, '') }
+    // UDP 443 у ноды один: на нём либо Hysteria2, либо ворота Basalt. Выбирать есть смысл, когда у ноды есть сертификат
+    $('nd-s-udp-f').hidden = !n.domain
+    $('nd-s-udp-h').textContent = n.udp !== 'basalt' ? '' : !S().gate_ready ? 'В этой установке нет ворот: обновите сервер до свежего релиза' : n.tls && !n.gate ? 'Ворота на ноде ещё не запустились' : ''
+    const h = $('nd-s-dom-h'); h.textContent = !n.domain ? '' : n.tls ? `Сертификат выпущен, на ноде работают Vision и ${PROTO[n.udp === 'basalt' ? 'basalt' : 'hy2']}` : n.old_agent ? 'На ноде старый агент, он не умеет выпускать сертификат. Запустите на ней «Команду для переустановки»' : n.cert_err ? 'Сертификат не выпустился: ' + n.cert_err : 'Нода выпускает сертификат, это до минуты'
     h.classList.toggle('mp-warn', !!n.domain && !n.tls && (!!n.cert_err || !!n.old_agent))
     // с доменом и сертификатом Reality маскируется под сам домен ноды: чужой сайт не используется, поле только путает
     $('nd-s-form').mask.closest('.field').hidden = !!n.tls
@@ -5950,7 +5954,7 @@ var qrcode = function() {
   $('nd-s-form').addEventListener('submit', (e) => {
     e.preventDefault(); const f = e.target
     busy(document.querySelector('[form="nd-s-form"]'), async () => {
-      try { await call('PATCH', 'api/nodes/' + sheetId, { name: f.name.value, mask: f.mask.value, domain: f.domain.value, ru_direct: f.ru_direct.checked }); $('nd-sheet').close(); toast({ type: 'success', title: 'Нода сохранена', text: 'Настройки дойдут до неё за полминуты' }) }
+      try { await call('PATCH', 'api/nodes/' + sheetId, { name: f.name.value, mask: f.mask.value, domain: f.domain.value, ru_direct: f.ru_direct.checked, udp: f.udp.value }); $('nd-sheet').close(); toast({ type: 'success', title: 'Нода сохранена', text: 'Настройки дойдут до неё за полминуты' }) }
       catch (err) { /маскировк/i.test(err.message) ? window.fieldError?.(f.mask, err.message) : /домен/i.test(err.message) ? window.fieldError?.(f.domain, err.message) : fail(err) }
     })
   })
@@ -6070,7 +6074,7 @@ var qrcode = function() {
   let lineId = 0
   const lForm = $('ln-form'), lineOf = (id) => kit().lines.find((l) => l.id === Number(id))
   function fillProto(keep) {
-    const e = Number(lForm.via.value) || Number(lForm.out.value), list = e ? ['reality', 'xhttp', ...(node(e)?.domain ? ['vision', 'hy2'] : [])] : S().main.protos
+    const e = Number(lForm.via.value) || Number(lForm.out.value), list = e ? ['reality', 'xhttp', ...(node(e)?.domain ? ['vision', node(e).udp === 'basalt' ? 'basalt' : 'hy2'] : [])] : S().main.protos
     setSelect(lForm.proto, list.map((p) => `<option value="${p}" data-meta="${portOf(p, e)}">${label({ proto: p, out: e, via: 0 })}</option>`).join(''), list.includes(keep) ? keep : list[0])
   }
   function fillVia(keep) {

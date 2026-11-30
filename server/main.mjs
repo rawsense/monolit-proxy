@@ -907,7 +907,7 @@ function subscription(req, res, tok, mode) {
   // AmneziaWG внутри JSON понимает только monolit client: остальным клиентам такой конфиг не отдаём
   // Hysteria2 — тоже только ему: у чужих клиентов она видна по первому пакету (nodes.render)
   const own = /monolit-client\//i.test(ua);
-  const body = st === 'active' && tpl ? nodes.render(tpl.parsed, u, ctx.server, { awg: own, hy2: own }) : [];
+  const body = st === 'active' && tpl ? nodes.render(tpl.parsed, u, ctx.server, { awg: own, hy2: own, basalt: own }) : [];
   return send(res, 200, JSON.stringify(body, null, 2), { ...headers, 'content-type': 'application/json; charset=utf-8' });
 }
 
