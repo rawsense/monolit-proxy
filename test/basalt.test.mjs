@@ -11,6 +11,7 @@ import { createNodes, XH_SOCK, XMUX } from '../server/nodes.mjs';
 
 const TPL = { version: '1', tpl: '{"remarks":"${REMARK}","outbounds":[$PROXY_OUTBOUND]}', outbounds: {
   vision: '{"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"$DOMAIN","port":443,"users":[{"id":"$xray_uuid_vrv","flow":"xtls-rprx-vision","encryption":"none"}]}]},"streamSettings":{"network":"raw","security":"tls","tlsSettings":{"serverName":"$DOMAIN","fingerprint":"$fpBro"}}}',
+  xhttp: '{"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"$DOMAIN","port":443,"users":[{"id":"$xray_uuid_vrv","encryption":"none"}]}]},"streamSettings":{"network":"xhttp","security":"tls","tlsSettings":{"serverName":"$DOMAIN","alpn":["h2"],"fingerprint":"$fpBro"},"xhttpSettings":{"path":"/$path_xhttp","mode":"stream-up"}}}',
   hy2: '{"tag":"proxy","protocol":"hysteria","settings":{"address":"$DOMAIN","port":443,"version":2},"streamSettings":{"network":"hysteria","security":"tls","tlsSettings":{"serverName":"$DOMAIN","alpn":["h3"]},"hysteriaSettings":{"version":2,"auth":"$xray_shortIds_vrv"}}}' } };
 
 function setup({ gate = true, udp = 'basalt', running = true } = {}) {
@@ -72,7 +73,7 @@ test('ворота: без сборки или пока не запустили�
   assert.deepEqual(sent[1], [200, 'сборка ворот']);
 });
 
-test('на основном сервере: Basalt идёт на домен сервера по HTTP/3 во вход XHTTP, без запасного TCP; человек — клиент XHTTP', () => {
+test('на основном сервере: Basalt идёт на домен сервера по HTTP/3 во вход XHTTP, запасной путь — тот же вход по TCP; человек — клиент XHTTP', () => {
   const s = setup(), u = s.users()[0];
   Object.assign(s.srv, { basalt: { port: 443 }, xhttpPath: 'mainpath' });
   const kit = s.db.prepare('SELECT id FROM kits LIMIT 1').get().id;
@@ -80,7 +81,12 @@ test('на основном сервере: Basalt идёт на домен се
   const c = s.nodes.render(TPL, u, s.srv, { basalt: true }).find((x) => x.remarks === 'Швеция'), ob = c.outbounds[0];
   assert.deepEqual([ob.settings.vnext[0].address, ob.settings.vnext[0].port, ob.settings.vnext[0].users[0].id, ob.settings.vnext[0].users[0].flow], ['vpn.example.ru', 443, u.uuid, undefined]);
   assert.deepEqual(ob.streamSettings, { network: 'xhttp', security: 'tls', tlsSettings: { serverName: 'vpn.example.ru', alpn: ['h3'], fingerprint: 'chrome' }, xhttpSettings: { path: '/mainpath', mode: 'stream-up', xmux: XMUX } });
-  assert.deepEqual(c.basalt, {});   // пометка есть, запасного пути нет
+  // запасной путь: обычный XHTTP этого сервера по TCP, тем же ключом
+  const tcp = c.basalt.tcp;
+  assert.deepEqual([tcp.settings.vnext[0].address, tcp.settings.vnext[0].users[0].id, tcp.streamSettings.network, tcp.streamSettings.security, tcp.streamSettings.xhttpSettings.path], ['vpn.example.ru', u.uuid, 'xhttp', 'tls', '/mainpath']);
+  // в шаблоне подписки нет XHTTP — пометка остаётся, запасного пути нет
+  const { xhttp, ...noXh } = TPL.outbounds;
+  assert.deepEqual(s.nodes.render({ ...TPL, outbounds: noXh }, u, s.srv, { basalt: true }).find((x) => x.remarks === 'Швеция').basalt, {});
   assert.ok(s.nodes.userKinds(u).includes('xhttp') && !s.nodes.userKinds(u).includes('basalt'));
   // ворота выключили — подключение пропало из подписки
   delete s.srv.basalt;

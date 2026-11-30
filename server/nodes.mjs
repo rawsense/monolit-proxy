@@ -217,13 +217,15 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
         // только monolit client: он начинает HTTP/3 как Chrome и умеет сам уйти на запасной путь
         if (!opts.basalt || !parsed.outbounds.vision) continue;
         if (!e) {
-          // на этом сервере: ворота на месте Hysteria2 ведут во вход XHTTP, ключ человека — как у его XHTTP. Запасного пути
-          // по TCP здесь нет: прямой TCP на адрес основного сервера — то, чего избегаем
+          // на этом сервере: ворота на месте Hysteria2 ведут во вход XHTTP, ключ человека — как у его XHTTP. Запасной путь —
+          // тот же вход XHTTP по TCP (через nginx), как у ноды её вход внутри Reality: основной сервер и нода устроены
+          // одинаково, а что через что пускать, решает хозяин наборами (01.12.2026)
           if (!srv.basalt || !srv.xhttpPath) continue;
+          const mainTcp = parsed.outbounds.xhttp ? renderOne(parsed, 'xhttp', { user: lineUser(u, l), server: srv }, { remark: l.name }).outbounds.find((o) => o.settings?.vnext) : null;
           out.push(Object.assign(renderOne(parsed, 'vision', { user: lineUser(u, l), server: srv }, { remark: l.name, outbound: (ob) => {
             const v = ob.settings.vnext[0]; v.address = srv.domain; v.port = srv.basalt.port; delete v.users[0].flow;
             ob.streamSettings = { network: 'xhttp', security: 'tls', tlsSettings: { serverName: srv.domain, alpn: ['h3'], fingerprint: 'chrome' }, xhttpSettings: { path: '/' + srv.xhttpPath, mode: 'stream-up', xmux: XMUX } };
-          } }), { basalt: {} }));   // пометка для клиента: это Basalt, а не обычный XHTTP
+          } }), { basalt: mainTcp ? { tcp: mainTcp } : {} }));   // пометка для клиента: это Basalt, а не обычный XHTTP
           continue;
         }
         const uid = lineUuid(u.uuid, l.id), fp = srv.fp || 'firefox';
