@@ -61,7 +61,17 @@ export function createAwg({ db, log, agent, domain, outIp, onReady }) {
   const have = new Set(db.prepare('PRAGMA table_info(users)').all().map((c) => c.name));
   for (const col of ['awg_priv', 'awg_pub', 'awg_psk']) if (!have.has(col)) db.exec(`ALTER TABLE users ADD COLUMN ${col} TEXT NOT NULL DEFAULT ''`);
 
-  const conf = () => J(getSetting(db, 'awg', ''), null) || { on: false, port: 0 };
+  // Серия пакетов перед рукопожатием. Раньше — 10–50 байт, как в примерах AmneziaWG. Запись своего трафика (01.12.2026):
+  // из 3202 пакетов меньше 100 байт было восемь, пять из них — эта серия, подряд, раз в две минуты; больше в потоке
+  // таких мелких нет, это готовая подпись. Теперь пакеты серии размером как обычные данные: она по-прежнему идёт
+  // перед рукопожатием, но выглядит как короткая пачка отправки. Сервер и клиент шлют серию каждый свою и чужую
+  // просто отбрасывают, поэтому клиент со старой подпиской продолжает работать
+  const JMIN = 96, JMAX = 1180;
+  const conf = () => {
+    const c = J(getSetting(db, 'awg', ''), null) || { on: false, port: 0 };
+    if (c.priv && c.jmin === 10 && c.jmax === 50) { c.jmin = JMIN; c.jmax = JMAX; save(c) }   // сервер, включённый до этой правки
+    return c;
+  };
   const save = (c) => setSetting(db, 'awg', JSON.stringify(c));
   let state = 'off', error = '', busy = false, started = '';   // off | starting | on | error
   const last = new Map();                                      // открытый ключ → счётчики с прошлой сверки
@@ -72,7 +82,7 @@ export function createAwg({ db, log, agent, domain, outIp, onReady }) {
   function ensureServer(c) {
     if (c.priv) return c;
     const k = newKeys();
-    return { ...c, priv: k.priv, pub: k.pub, hpk: newSecret(), jc: randomInt(4, 9), jmin: 10, jmax: 50, s: 12 };
+    return { ...c, priv: k.priv, pub: k.pub, hpk: newSecret(), jc: randomInt(4, 9), jmin: JMIN, jmax: JMAX, s: 12 };
   }
   function ensureUser(u) {
     if (u.awg_priv && u.awg_pub) return u;
@@ -128,7 +138,7 @@ export function createAwg({ db, log, agent, domain, outIp, onReady }) {
       try { got = parseGet(await uapi('get=1')) }
       catch (e) { if (!await start(c)) return none; got = parseGet(await uapi('get=1')) }
       const dev = deviceLines(c);
-      if (got.dev.private_key !== hex(c.priv) || Number(got.dev.listen_port) !== c.port || Number(got.dev.jc) !== c.jc) {
+      if (got.dev.private_key !== hex(c.priv) || Number(got.dev.listen_port) !== c.port || Number(got.dev.jc) !== c.jc || Number(got.dev.jmin) !== c.jmin || Number(got.dev.jmax) !== c.jmax) {
         const r = await uapi('set=1\n' + dev.join('\n'));
         if (errno(r) !== 0) throw new Error('устройство не приняло настройки: ' + r.trim());
       }

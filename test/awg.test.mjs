@@ -253,3 +253,20 @@ test('разбор ответа устройства', () => {
 });
 
 test.after(() => server.close());
+
+test('серия перед рукопожатием размером как данные; сервер со старыми размерами переводится сам', async () => {
+  await awg.set({ on: true }); await tick(); await awg.sync(users());   // прошлый тест выключил сервер
+  // новый сервер: не 10–50 байт, а как обычные пакеты
+  const c = awg.conf();
+  assert.deepEqual([c.jmin, c.jmax], [96, 1180]);
+  assert.deepEqual([dev.fields.jmin, dev.fields.jmax], ['96', '1180']);
+  // сервер, включённый до правки: в настройках старые размеры — при чтении они меняются, устройство получает новые
+  db.prepare("UPDATE settings SET v = ? WHERE k = 'awg'").run(JSON.stringify({ ...c, jmin: 10, jmax: 50 }));
+  Object.assign(dev.fields, { jmin: '10', jmax: '50' });
+  const n = dev.sets.length;
+  await awg.sync(users());
+  assert.deepEqual([awg.conf().jmin, awg.conf().jmax], [96, 1180]);
+  assert.equal(dev.sets.length, n + 1);
+  assert.deepEqual([dev.fields.jmin, dev.fields.jmax], ['96', '1180']);
+  assert.equal(dev.fields.jc, String(c.jc));   // сколько пакетов в серии — как было
+});
