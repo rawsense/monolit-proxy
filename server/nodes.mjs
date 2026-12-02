@@ -75,7 +75,7 @@ const PAGE = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta n
 `;
 
 export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, exits }) {
-  const WG = (k) => k === 'awg' || k === 'lave';   // не входы Xray: отдельные серверы на WireGuard
+  const WG = (k) => k === 'awg' || k === 'lave';   // не входы основного Xray: отдельные службы (AmneziaWG и Lave)
   // входы этого сервера: что нашлось в конфиге Xray, плюс AmneziaWG, если он включён
   const detect = () => ({ ...xray.detect(), ...(awg?.ready() ? { awg: { port: awg.conf().port } } : {}), ...(lave?.ready() ? { lave: { port: lave.conf().port } } : {}), ...(server().basalt ? { basalt: server().basalt } : {}) });
   db.exec(`

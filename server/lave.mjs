@@ -1,68 +1,57 @@
-// Lave рядом с Xray и AmneziaWG: отдельный контейнер monolit-lave (см. lave/ и команду «lave» помощника).
-// Внутри тот же WireGuard, что у AmneziaWG, но на проводе пакеты выглядят так, как велит форма. У каждого человека
-// свой запас форм: его делает фабрика (server/lave/factory.mjs), админка хранит в базе, отдаёт клиенту в подписке
-// и кладёт файлом в папку, которую читает демон. Работает только с клиентом monolit.
-import { createConnection } from 'node:net';
-import { randomBytes, randomInt } from 'node:crypto';
+// Lave рядом с Xray и AmneziaWG: отдельная служба monolit-lave (команда «lave» помощника). Это второй экземпляр Xray —
+// сборка из исходников monolit client, в ней есть маска пакетов Lave — с одним входом Hysteria2. На проводе пакеты
+// выглядят так, как велит форма: QUIC под ней не виден. У каждого человека свой запас форм: его делает фабрика
+// (server/lave/factory.mjs), админка хранит в базе, отдаёт клиенту в подписке и кладёт файлом в папку, которую читает
+// служба. Основной Xray сервера при этом не трогается. Работает только с клиентом monolit.
+import { randomBytes, randomInt, X509Certificate, createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { mkdirSync, readdirSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync, unlinkSync, existsSync, chmodSync, renameSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { now, getSetting, setSetting } from './db.mjs';
-import { newKeys, parseGet } from './awg.mjs';
+import { getSetting, setSetting } from './db.mjs';
+import { Xray, EMAIL } from './xray.mjs';
 
-const SOCK = process.env.MP_LAVE_SOCK || '/run/monolit/lave/lave0.sock';
-const STOCKS = process.env.MP_LAVE_STOCKS || '/run/monolit/lave/stocks';
+const ARCH = process.arch === 'arm64' ? 'arm64' : 'amd64';
+// сборка службы лежит рядом со сборками ворот: её кладёт install.sh из выпуска (в образе /app/gate)
+const BIN_SRC = process.env.MP_GATE_DIR ? join(process.env.MP_GATE_DIR, `monolit-lave-linux-${ARCH}`) : fileURLToPath(new URL(`../gate/monolit-lave-linux-${ARCH}`, import.meta.url));
+const DIR = join(process.env.MP_DATA || '.', 'lave');   // папку данных видит хост: там сборка, настройки и запасы
 const FACTORY = join(dirname(fileURLToPath(import.meta.url)), 'lave', 'factory.mjs');
 const J = (s, d) => { try { return JSON.parse(s) } catch { return d } };
-const hex = (b) => Buffer.from(b, 'base64').toString('hex');
-const ONLINE = 180;      // секунд с последнего обмена ключами — человек «в сети»
-const MTU = 1360;        // потолок пакета на проводе 1420 минус шапка формы, мета и обёртка WireGuard
 const STOCK_SIZE = 16;   // форм в запасе человека
+const NAME = 'lave';     // имя в сертификате: наружу не видно (рукопожатие скрыто формой), клиент сверяет отпечаток
+const TAG = 'lave';
+// клиент не должен дотянуться через Lave до самого сервера и его внутренних сетей
+const PRIVATE = ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16', '100.64.0.0/10', '::1/128', 'fc00::/7', 'fe80::/10'];
 
-// адрес человека: 10.14.0.2 — первый, 10.14.0.1 — сам сервер
-export const userIp = (id) => { const n = id + 1; return n >= 2 && n <= 65534 ? `10.14.${n >> 8}.${n & 255}` : '' };
 // начала пакетов от клиента у всех форм запаса: по ним сервер узнаёт форму, у разных людей они не должны совпадать
 export const stockStarts = (stock) => (stock?.forms || []).map((f) => Buffer.from(f.hdr[0].u).toString('hex'));
-
-function uapi(text, timeout = 4000) {
-  return new Promise((ok, fail) => {
-    let out = '', done = false;
-    const fin = (e) => { if (done) return; done = true; s.destroy(); e ? fail(e) : ok(out) };
-    const s = createConnection(SOCK, () => s.write(text + '\n\n'));
-    s.setEncoding('utf8');
-    s.on('data', (c) => { out += c; if (out.endsWith('\n\n')) fin() });
-    s.on('end', () => fin());
-    s.on('error', (e) => fin(new Error(e.code === 'ENOENT' || e.code === 'ECONNREFUSED' ? 'Lave не запущен' : e.message)));
-    setTimeout(() => fin(new Error('Lave не ответил')), timeout);
-  });
-}
-const errno = (out) => Number(/(?:^|\n)errno=(-?\d+)/.exec(out)?.[1] ?? -1);
 
 // Фабрика считает запас около десяти секунд, поэтому идёт отдельным процессом: админка в это время отвечает как обычно
 const runFactory = (key, taken) => new Promise((ok, fail) => {
   execFile(process.execPath, [FACTORY, key, String(STOCK_SIZE), '--taken', taken.join(',')], { timeout: 180_000, maxBuffer: 4 << 20 },
     (e, out) => { if (e) return fail(e); const s = J(out, null); s?.forms?.length ? ok({ v: s.v, forms: s.forms, dist: s.dist }) : fail(new Error('фабрика вернула пустой запас')) });
 });
+// Сертификат выпускает сама сборка службы (xray tls cert): на десять лет, без домена
+const runCert = (bin) => new Promise((ok, fail) => {
+  execFile(bin, ['tls', 'cert', `-domain=${NAME}`, '-expire=87600h'], { timeout: 20_000 }, (e, out) => {
+    const c = J(out, null); e || !c?.certificate?.length || !c?.key?.length ? fail(new Error('сертификат Lave не выпущен: ' + (e?.message || 'пустой ответ'))) : ok({ cert: c.certificate, key: c.key });
+  });
+});
+export const certPin = (lines) => createHash('sha256').update(new X509Certificate(lines.join('\n')).raw).digest('hex');
+const same = (f, v) => { try { return Buffer.compare(readFileSync(f), Buffer.from(v)) === 0 } catch { return false } };
 
-export function createLave({ db, log, agent, domain, outIp, onReady, makeStock = runFactory, stocksDir = STOCKS }) {
+export function createLave({ db, log, agent, domain, outIp, onReady, makeStock = runFactory, makeCert = runCert, dir = DIR, binSrc = BIN_SRC, xrayOf = (o) => new Xray(o) }) {
   const have = new Set(db.prepare('PRAGMA table_info(users)').all().map((c) => c.name));
-  for (const col of ['awg_priv', 'awg_pub', 'awg_psk', 'lave_stock']) if (!have.has(col)) db.exec(`ALTER TABLE users ADD COLUMN ${col} TEXT NOT NULL DEFAULT ''`);
+  if (!have.has('lave_stock')) db.exec("ALTER TABLE users ADD COLUMN lave_stock TEXT NOT NULL DEFAULT ''");
+  const bin = join(dir, 'monolit-lave'), cfgFile = join(dir, 'lave.json'), stocksDir = join(dir, 'stocks');
 
   const conf = () => J(getSetting(db, 'lave', ''), null) || { on: false, port: 0 };
   const save = (c) => setSetting(db, 'lave', JSON.stringify(c));
-  let state = 'off', error = '', busy = false, started = '';   // off | starting | on | error
-  const last = new Map();                                      // открытый ключ → счётчики с прошлой сверки
-  const ready = () => { const c = conf(); return !!(c.on && c.priv) };
+  let state = 'off', error = '', busy = false;   // off | starting | on | error
+  const built = () => existsSync(binSrc);
+  const ready = () => { const c = conf(); return !!(c.on && c.pin) };
+  const xr = (c) => xrayOf({ bin, config: cfgFile, api: `127.0.0.1:${c.api}` });
 
-  function ensureServer(c) { if (c.priv) return c; const k = newKeys(); return { ...c, priv: k.priv, pub: k.pub } }
-  // Ключи человека общие с AmneziaWG: это один и тот же человек, а устройства разные
-  function ensureUser(u) {
-    if (u.awg_priv && u.awg_pub) return u;
-    const k = newKeys(), psk = randomBytes(32).toString('base64');
-    db.prepare('UPDATE users SET awg_priv = ?, awg_pub = ?, awg_psk = ? WHERE id = ?').run(k.priv, k.pub, psk, u.id);
-    return { ...u, awg_priv: k.priv, awg_pub: k.pub, awg_psk: psk };
-  }
   const stockOf = (u) => J(u.lave_stock, null);
   const dropStock = (id) => db.prepare("UPDATE users SET lave_stock = '' WHERE id = ?").run(id);
 
@@ -78,84 +67,93 @@ export function createLave({ db, log, agent, domain, outIp, onReady, makeStock =
       .finally(() => { making = null; onReady?.() });
   }
 
-  // Папка запасов для демона: файл на человека, лишние убираются. Демон сам замечает изменения
-  function writeStocks(want) {
+  // Папка запасов для службы: файл на человека, лишние убираются. Служба сама замечает изменения
+  function writeStocks(users) {
     mkdirSync(stocksDir, { recursive: true });
     const keep = new Set();
-    for (const { u } of want.values()) {
+    for (const u of users) {
       const s = stockOf(u); if (!s) continue;
       const file = `${u.id}.json`, text = JSON.stringify(s); keep.add(file);
-      let old = ''; try { old = readFileSync(join(stocksDir, file), 'utf8') } catch {}
-      if (old !== text) writeFileSync(join(stocksDir, file), text);
+      if (!same(join(stocksDir, file), text)) writeFileSync(join(stocksDir, file), text);
     }
     for (const f of readdirSync(stocksDir)) if (f.endsWith('.json') && !keep.has(f)) { try { unlinkSync(join(stocksDir, f)) } catch {} }
   }
 
-  // Устройство — обычный WireGuard без добавок AmneziaWG: вид пакетов целиком задаёт слой формы
-  const deviceLines = (c) => [`private_key=${hex(c.priv)}`, `listen_port=${c.port}`];
-
-  const key = (c) => `${c.port}|${outIp()}|${c.ip || ''}`;
+  const client = (u) => ({ auth: u.hy2, email: EMAIL(u.id), level: 0 });
+  // Настройки службы. Папка запасов — относительно рабочей папки службы: путь у хоста и у админки в контейнере разный
+  function config(c, users) {
+    return { log: { loglevel: 'warning' },
+      api: { tag: 'api', listen: `127.0.0.1:${c.api}`, services: ['HandlerService', 'StatsService'] }, stats: {},
+      policy: { levels: { 0: { statsUserUplink: true, statsUserDownlink: true, statsUserOnline: true } } },
+      inbounds: [{ tag: TAG, listen: c.ip || '0.0.0.0', port: c.port, protocol: 'hysteria', settings: { version: 2, clients: users.map(client) },
+        streamSettings: { network: 'hysteria', security: 'tls', tlsSettings: { serverName: NAME, alpn: ['h3'], certificates: [{ certificate: c.cert, key: c.key }] },
+          hysteriaSettings: { version: 2 }, finalmask: { quicParams: { congestion: 'bbr' }, udp: [{ type: 'lave', settings: { stocks: 'stocks' } }] } } }],
+      outbounds: [{ tag: 'direct', protocol: 'freedom', ...(outIp() ? { sendThrough: outIp() } : {}) }, { tag: 'block', protocol: 'blackhole' }],
+      routing: { domainStrategy: 'IPIfNonMatch', rules: [{ type: 'field', ip: PRIVATE, outboundTag: 'block' }] } };
+  }
+  const emailsOf = (cfg) => new Set((cfg?.inbounds?.[0]?.settings?.clients || []).map((x) => x.email));
+  const withoutUsers = (cfg) => { const x = structuredClone(cfg); if (x?.inbounds?.[0]?.settings) x.inbounds[0].settings.clients = []; return JSON.stringify(x) };
   const host = (c = conf()) => c.ip || domain();
-  let pending = null;
-  function start(c) {
-    if (pending) return pending;
+
+  // Сборка, сертификат и настройки на месте, служба работает. Перезапуск — только когда сменилась сборка или что-то
+  // кроме списка людей: людей служба принимает на ходу. Возвращает людей, которых служба уже знает, или null
+  async function ensure(c, users) {
+    if (!built()) throw new Error('В этой установке нет сборки Lave: обновите monolit');
+    mkdirSync(dir, { recursive: true });
+    const src = readFileSync(binSrc), newBin = !same(bin, src);
+    if (newBin) { writeFileSync(bin + '.new', src); chmodSync(bin + '.new', 0o755); renameSync(bin + '.new', bin) }
+    const first = !c.pin;
+    if (first) { const k = await makeCert(bin); c = { ...c, cert: k.cert, key: k.key, pin: certPin(k.cert) }; save(c) }
+    const next = config(c, users), old = J(existsSync(cfgFile) ? readFileSync(cfgFile, 'utf8') : '', null);
+    const restart = newBin || !old || withoutUsers(old) !== withoutUsers(next) || state !== 'on';
+    writeFileSync(cfgFile + '.new', JSON.stringify(next, null, 1), { mode: 0o600 }); renameSync(cfgFile + '.new', cfgFile);
+    if (!restart) return emailsOf(old);
     state = 'starting'; error = '';
-    pending = (async () => {
-      const r = await agent(`lave on ${c.port} ${outIp() || '-'} ${c.ip || '-'}`, 15 * 60_000);   // первая сборка образа — несколько минут
-      if (r.code !== 0) { state = 'error'; error = r.out.split('\n').slice(-3).join(' ') || 'Lave не запустился'; log('lave:', error); return false }
-      started = key(c); state = 'on'; return true;
-    })().finally(() => { pending = null });
-    return pending;
+    const r = await agent(`lave ${newBin || (old && withoutUsers(old) !== withoutUsers(next)) ? 'restart' : 'on'} ${c.port}`, 60_000);
+    if (r.code !== 0) throw new Error(r.code === 2 ? 'Помощник на сервере старый: обновите monolit' : r.out.split('\n').filter(Boolean).pop() || 'Lave не запустился');
+    state = 'on';
+    if (first) onReady?.();   // Lave появился: людям пора выдать подключения
+    return null;   // служба только что прочитала настройки: все люди уже в ней
   }
 
-  // Сверка: устройство настроено, люди те, что нужны, запасы лежат в папке. Возвращает трафик и кто в сети, как AmneziaWG
+  // Сверка: служба работает, люди те, что нужны, запасы лежат в папке. Возвращает трафик и кто в сети
   async function sync(users, { full = false } = {}) {
-    const c = conf(), none = { traffic: {}, online: {} };
-    if (!c.on || busy) return none;
+    const c0 = conf(), none = { traffic: {}, online: {} };
+    if (!c0.on || busy) return none;
     if (state === 'error' && !full) return none;
     busy = true;
     try {
-      if (state !== 'on' || (full && started !== key(c))) { if (!await start(c)) return none }
-      let got;
-      try { got = parseGet(await uapi('get=1')) }
-      catch (e) { if (!await start(c)) return none; got = parseGet(await uapi('get=1')) }
-      if (got.dev.private_key !== hex(c.priv) || Number(got.dev.listen_port) !== c.port) {
-        const r = await uapi('set=1\n' + deviceLines(c).join('\n'));
-        if (errno(r) !== 0) throw new Error('устройство не приняло настройки: ' + r.trim());
+      writeStocks(users); makeMissing(users);
+      const known = await ensure(c0, users), x = xr(conf());
+      if (known) {
+        const want = new Set(users.map((u) => EMAIL(u.id)));
+        try {
+          for (const u of users) if (!known.has(EMAIL(u.id))) await x.addUser({ id: u.id, hy2: u.hy2 }, ['hy2']);
+          for (const e of known) if (!want.has(e)) { const id = Number(/^mp-(\d+)$/.exec(e)?.[1]); if (id) await x.removeUser(id, ['hy2']) }
+        } catch (e) {
+          // на ходу не вышло, а в настройках на диске люди уже новые: перезапуск приведёт службу к ним
+          log('lave: люди не применились на ходу, перезапуск:', e.message);
+          const r = await agent(`lave restart ${conf().port}`, 60_000);
+          if (r.code !== 0) throw new Error(r.out.split('\n').filter(Boolean).pop() || 'Lave не перезапустился');
+          return { traffic: {}, online: {} };
+        }
       }
-      const want = new Map();
-      for (const u0 of users) { const ip = userIp(u0.id); if (!ip) continue; const u = ensureUser(u0); want.set(hex(u.awg_pub), { u, ip }) }
-      writeStocks(want); makeMissing([...want.values()].map((w) => w.u));
-      const set = [];
-      for (const [pub, { u, ip }] of want) {
-        const p = got.peers.get(pub);
-        if (!p || p.allowed.join() !== `${ip}/32`) { set.push(`public_key=${pub}`, `preshared_key=${hex(u.awg_psk)}`, 'replace_allowed_ips=true', `allowed_ip=${ip}/32`); last.set(pub, { rx: 0, tx: 0 }) }
-      }
-      for (const pub of got.peers.keys()) if (!want.has(pub)) { set.push(`public_key=${pub}`, 'remove=true'); last.delete(pub) }
-      if (set.length) { const r = await uapi('set=1\n' + set.join('\n')); if (errno(r) !== 0) throw new Error('пользователи не применились: ' + r.trim()) }
-
-      const t = now(), traffic = {}, online = {};
-      for (const [pub, p] of got.peers) {
-        const w = want.get(pub); if (!w) continue;
-        const prev = last.get(pub);
-        if (prev) { const up = p.rx >= prev.rx ? p.rx - prev.rx : p.rx, down = p.tx >= prev.tx ? p.tx - prev.tx : p.tx; if (up || down) traffic[w.u.id] = { up, down } }
-        last.set(pub, { rx: p.rx, tx: p.tx });
-        if (p.hs && t - p.hs < ONLINE && p.endpoint) online[w.u.id] = { [p.endpoint.replace(/:\d+$/, '').replace(/^\[|\]$/g, '')]: t };
-      }
+      let traffic = {}, online = {};
+      try { traffic = await x.takeTraffic(); online = await x.online() } catch (e) { if (known) throw e }   // сразу после запуска служба может ещё не отвечать
       error = '';
       return { traffic, online };
-    } catch (e) { error = e.message; log('lave sync:', e.message); return none }
+    } catch (e) { state = 'error'; error = e.message; log('lave:', e.message); return none }
     finally { busy = false }
   }
 
-  // Выход Xray для клиента monolit: подключение wireguard с запасом форм в settings.lave. Пока запас человека
-  // не собран, подключения у него нет
-  function outbound(u0) {
-    const c = conf(), ip = userIp(u0.id);
-    if (!c.on || !c.priv || !ip) return null;
-    const u = ensureUser(u0), stock = stockOf(u); if (!stock) return null;
-    return { tag: 'proxy', protocol: 'wireguard', settings: { secretKey: u.awg_priv, address: [ip], mtu: MTU, domainStrategy: 'ForceIPv4',
-      peers: [{ publicKey: c.pub, preSharedKey: u.awg_psk, endpoint: `${host(c)}:${c.port}`, allowedIPs: ['0.0.0.0/0'], keepAlive: 25 }], lave: stock } };
+  // Выход Xray для клиента monolit: Hysteria2 с маской Lave и запасом форм человека. Сертификат клиент сверяет
+  // по отпечатку. Пока запас человека не собран, подключения у него нет
+  function outbound(u) {
+    const c = conf(), stock = stockOf(u);
+    if (!c.on || !c.pin || !stock) return null;
+    return { tag: 'proxy', protocol: 'hysteria', settings: { address: host(c), port: c.port, version: 2 },
+      streamSettings: { network: 'hysteria', security: 'tls', tlsSettings: { serverName: NAME, alpn: ['h3'], pinnedPeerCertSha256: c.pin },
+        hysteriaSettings: { version: 2, auth: u.hy2 }, finalmask: { quicParams: { congestion: 'bbr' }, udp: [{ type: 'lave', settings: { stock } }] } } };
   }
 
   async function set({ on, port, ip }) {
@@ -163,25 +161,22 @@ export function createLave({ db, log, agent, domain, outIp, onReady, makeStock =
     if (ip !== undefined) {
       ip = String(ip || '').trim();
       if (ip && !/^(\d{1,3}\.){3}\d{1,3}$/.test(ip)) return { error: 'Выберите адрес из списка' };
-      if (ip !== (c.ip || '')) {
-        c = { ...c, ip }; save(c);
-        if (c.on) { state = 'starting'; error = ''; start(c).then((ok) => { if (ok) onReady?.() }).catch((e) => { state = 'error'; error = e.message }) }
-      }
+      if (ip !== (c.ip || '')) { c = { ...c, ip }; save(c); if (c.on) { state = 'starting'; error = '' } }
       if (on === undefined) return { ok: true };
     }
     if (on) {
+      if (!built()) return { error: 'В этой установке нет сборки Lave: обновите monolit' };
       const p = Number(port) || c.port || randomInt(40000, 60000);   // порт не спрашиваем: случайный, один раз
       if (!(p >= 1024 && p <= 65535)) return { error: 'Порт от 1024 до 65535' };
       if (p !== c.port || !c.on) {
         const free = await agent(`port-free ${p}`);
         if (free.code === -1) return { error: free.out };
       }
-      c = ensureServer({ ...c, on: true, port: p }); save(c);
+      save({ ...c, on: true, port: p, api: c.api || randomInt(20000, 39000) });
       state = 'starting'; error = '';
-      start(c).then((ok) => { if (ok) onReady?.() }).catch((e) => { state = 'error'; error = e.message });
-      return { ok: true };
+      return { ok: true };   // запуск — в сверке, её вызывающий ставит в очередь сразу
     }
-    save({ ...c, on: false }); state = 'off'; error = ''; last.clear();
+    save({ ...c, on: false }); state = 'off'; error = '';
     const r = await agent('lave off');
     return r.code === 0 ? { ok: true } : { error: r.out || 'Не получилось остановить Lave' };
   }

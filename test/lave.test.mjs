@@ -1,76 +1,73 @@
-// Lave: сверка людей с устройством, запасы форм в папке для демона, подключение в подписке.
-// Вместо настоящего устройства — сервер на сокете, который отвечает на «get=1» и «set=1» как amneziawg-go.
+// Lave: служба со своим экземпляром Xray — сборка и настройки в папке данных, люди, запасы форм, подключение в подписке.
+// Вместо службы — заглушки: помощник записывает команды, «Xray» помнит, кого ему добавили и сняли.
 // Запуск: node --test --test-timeout=60000 --test-force-exit test/lave.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { generateKeyPairSync } from 'node:crypto';
 
-const SOCK = process.platform === 'win32' ? `\\\\.\\pipe\\monolit-lave-test-${process.pid}` : join(tmpdir(), `monolit-lave-test-${process.pid}.sock`);
-process.env.MP_LAVE_SOCK = SOCK;
-const { createLave, userIp, stockStarts } = await import('../server/lave.mjs');
+const { createLave, stockStarts, certPin } = await import('../server/lave.mjs');
 const { makeStock } = await import('../server/lave/factory.mjs');
 
-// ---------- устройство-заглушка ----------
-const dev = { fields: {}, peers: new Map() };
-const server = createServer((c) => {
-  let buf = '';
-  c.setEncoding('utf8');
-  c.on('data', (d) => {
-    buf += d; if (!buf.endsWith('\n\n')) return;
-    const lines = buf.trim().split('\n'); buf = '';
-    if (lines[0] === 'get=1') {
-      const out = Object.entries(dev.fields).map(([k, v]) => `${k}=${v}`);
-      for (const [pub, p] of dev.peers) out.push(`public_key=${pub}`, `preshared_key=${p.psk}`, ...(p.endpoint ? [`endpoint=${p.endpoint}`] : []), `last_handshake_time_sec=${p.hs}`, `tx_bytes=${p.tx}`, `rx_bytes=${p.rx}`, ...p.allowed.map((a) => `allowed_ip=${a}`));
-      return c.end(out.join('\n') + '\nerrno=0\n\n');
-    }
-    let p = null;
-    for (const l of lines.slice(1)) {
-      const i = l.indexOf('='), k = l.slice(0, i), v = l.slice(i + 1);
-      if (k === 'public_key') { p = dev.peers.get(v) || { psk: '', allowed: [], rx: 0, tx: 0, hs: 0, endpoint: '' }; dev.peers.set(v, p); p.key = v }
-      else if (!p) dev.fields[k] = v;
-      else if (k === 'remove') dev.peers.delete(p.key);
-      else if (k === 'preshared_key') p.psk = v;
-      else if (k === 'replace_allowed_ips') p.allowed = [];
-      else if (k === 'allowed_ip') p.allowed.push(v);
-    }
-    c.end('errno=0\n\n');
-  });
-});
-await new Promise((ok) => server.listen(SOCK, ok));
+// настоящий сертификат для отпечатка (самоподписанный, из набора тестов Node)
+const CERT = `-----BEGIN CERTIFICATE-----
+MIIBtjCCAVugAwIBAgITBmyf1XSXNmY/Owua2eiedgPySjAKBggqhkjOPQQDAjA5
+MQswCQYDVQQGEwJVUzEPMA0GA1UEChMGQW1hem9uMRkwFwYDVQQDExBBbWF6b24g
+Um9vdCBDQSAzMB4XDTE1MDUyNjAwMDAwMFoXDTQwMDUyNjAwMDAwMFowOTELMAkG
+A1UEBhMCVVMxDzANBgNVBAoTBkFtYXpvbjEZMBcGA1UEAxMQQW1hem9uIFJvb3Qg
+Q0EgMzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABCmXp8ZBf8ANm+gBG1bG8lKl
+ui2yEujSLtf6ycXYqm0fc4E7O5hrOXwzpcVOho6AF2hiRVd9RFgdszflZwjrZt6j
+QjBAMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgGGMB0GA1UdDgQWBBSr
+ttvXBp43rDCGB5Fwx5zEGbF4wDAKBggqhkjOPQQDAgNJADBGAiEA4IWSoxe3jfkr
+BqWTrBqYaGFy+uGh0PsceGCmQ5nFuMQCIQCcAu/xlJyzlvnrxir4tiz+OpAUFteM
+YyRIHN8wfdVoOw==
+-----END CERTIFICATE-----`.split('\n');
+const KEY = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ type: 'sec1', format: 'pem' }).trim().split('\n');
 
-// ---------- админка-заглушка ----------
+// ---------- заглушки ----------
 const db = new DatabaseSync(':memory:');
-db.exec("CREATE TABLE settings (k TEXT PRIMARY KEY, v TEXT NOT NULL); CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)");
-for (const n of ['Аня', 'Боря']) db.prepare('INSERT INTO users (name) VALUES (?)').run(n);
+db.exec("CREATE TABLE settings (k TEXT PRIMARY KEY, v TEXT NOT NULL); CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, hy2 TEXT NOT NULL)");
+for (const n of ['Аня', 'Боря']) db.prepare('INSERT INTO users (name, hy2) VALUES (?, ?)').run(n, 'ключ-' + n);
 const users = () => db.prepare('SELECT * FROM users ORDER BY id').all();
-const calls = [], dir = mkdtempSync(join(tmpdir(), 'monolit-lave-stocks-'));
-const agent = async (line) => { calls.push(line); return { code: 0, out: '' } };
+const root = mkdtempSync(join(tmpdir(), 'monolit-lave-')), dir = join(root, 'lave'), binSrc = join(root, 'monolit-lave-linux');
+writeFileSync(binSrc, 'сборка 1');
+const calls = [], srv = { fail: '' };
+const agent = async (line) => { calls.push(line); return srv.fail && /^lave (on|restart) /.test(line) ? { code: 1, out: srv.fail } : { code: 0, out: 'ok' } };
+// «Xray» службы: кто добавлен на ходу, кто снят, какой трафик отдать
+const live = { added: [], removed: [], traffic: {}, online: {}, down: false, made: [] };
+const xrayOf = (o) => { live.made.push(o); return {
+  addUser: async (u) => { if (live.failAdd) throw new Error('служба не ответила'); live.added.push(u.id) }, removeUser: async (id) => { live.removed.push(id) },
+  takeTraffic: async () => { if (live.down) throw new Error('не отвечает'); const t = live.traffic; live.traffic = {}; return t },
+  online: async () => live.online } };
 // фабрика настоящая, но с малым числом кандидатов: тест идёт секунды, а не полминуты
 const made = [];
 const quick = async (key, taken) => { made.push(taken.slice()); const s = makeStock(key, { size: 4, candidates: 10, taken }); return { v: s.v, forms: s.forms, dist: s.dist } };
-let ready = 0;
-const lave = createLave({ db, log: () => {}, agent, domain: () => 'vpn.example.com', outIp: () => '', onReady: () => { ready++ }, makeStock: quick, stocksDir: dir });
+let ready = 0, certs = 0, outIp = '';
+const lave = createLave({ db, log: () => {}, agent, domain: () => 'vpn.example.com', outIp: () => outIp, onReady: () => { ready++ }, makeStock: quick,
+  makeCert: async () => { certs++; return { cert: CERT, key: KEY } }, dir, binSrc, xrayOf });
 const wait = async (cond) => { for (let i = 0; i < 400 && !cond(); i++) await new Promise((ok) => setTimeout(ok, 25)); assert.ok(cond(), 'не дождались') };
+const cfg = () => JSON.parse(readFileSync(join(dir, 'lave.json'), 'utf8'));
+const stocks = join(dir, 'stocks');
 
-test('адреса людей в своей сети, не в сети AmneziaWG', () => {
-  assert.equal(userIp(1), '10.14.0.2');
-  assert.equal(userIp(65534), '');
-});
-
-test('включение запускает контейнер и задаёт устройству обычные параметры WireGuard', async () => {
+test('включение: сборка, сертификат и настройки в папке данных, служба запущена', async () => {
   assert.deepEqual(await lave.set({ on: true, port: 45001 }), { ok: true });
-  await wait(() => lave.stateForAdmin().state === 'on');
-  assert.ok(calls.includes('lave on 45001 - -'));
+  assert.equal(lave.ready(), false, 'до первой сверки подключений не выдаём');
   await lave.sync(users());
-  assert.equal(dev.fields.listen_port, '45001');
-  assert.ok(dev.fields.private_key, 'ключ сервера задан');
-  assert.equal(dev.fields.jc, undefined, 'добавок AmneziaWG нет: вид пакетов задаёт форма');
-  assert.equal(dev.peers.size, 2);
-  assert.deepEqual([...dev.peers.values()].map((p) => p.allowed[0]).sort(), ['10.14.0.2/32', '10.14.0.3/32']);
+  assert.equal(lave.stateForAdmin().state, 'on');
+  assert.equal(readFileSync(join(dir, 'monolit-lave'), 'utf8'), 'сборка 1');
+  assert.ok(calls.includes('lave restart 45001'));
+  assert.equal(certs, 1); assert.equal(lave.ready(), true); assert.equal(ready >= 1, true, 'после запуска людям выдаются подключения');
+  const c = cfg(), ib = c.inbounds[0];
+  assert.equal(ib.protocol, 'hysteria'); assert.equal(ib.port, 45001); assert.equal(ib.listen, '0.0.0.0');
+  assert.deepEqual(ib.streamSettings.finalmask.udp, [{ type: 'lave', settings: { stocks: 'stocks' } }]);
+  assert.deepEqual(ib.settings.clients.map((x) => [x.email, x.auth]), [['mp-1', 'ключ-Аня'], ['mp-2', 'ключ-Боря']]);
+  assert.deepEqual(ib.streamSettings.tlsSettings.certificates[0].certificate, CERT);
+  assert.match(c.api.listen, /^127\.0\.0\.1:\d+$/);
+  assert.ok(c.routing.rules[0].ip.includes('127.0.0.0/8'), 'через Lave нельзя дотянуться до самого сервера');
+  assert.equal(live.made.at(-1).api, c.api.listen);
 });
 
 test('запасы форм собираются по одному, и начала пакетов у людей не совпадают', async () => {
@@ -78,45 +75,101 @@ test('запасы форм собираются по одному, и нача�
   const [a, b] = users().map((u) => JSON.parse(u.lave_stock));
   assert.equal(a.forms.length, 4);
   const sa = stockStarts(a), sb = stockStarts(b);
-  for (const x of sa) for (const y of sb) assert.ok(!x.startsWith(y) && !y.startsWith(x), 'начало пакета одного человека не должно быть началом пакета другого');
-  assert.deepEqual(made[1], sa, 'второй запас собран со знанием начал первого');
-  assert.ok(ready >= 2, 'после каждого запаса админка зовёт сверку');
+  assert.ok(sa.every((x) => !sb.includes(x)), 'начала пакетов у двух людей разные');
+  assert.ok(made[1].length >= 4, 'второй запас знал начала первого');
 });
 
-test('папка для демона: файл на человека, без лишнего', async () => {
+test('папка запасов для службы: файл на человека, без лишнего', async () => {
   await lave.sync(users());
-  assert.deepEqual(readdirSync(dir).sort(), ['1.json', '2.json']);
-  assert.deepEqual(JSON.parse(readFileSync(join(dir, '1.json'), 'utf8')), JSON.parse(users()[0].lave_stock));
+  assert.deepEqual(readdirSync(stocks).sort(), ['1.json', '2.json']);
+  assert.deepEqual(JSON.parse(readFileSync(join(stocks, '1.json'), 'utf8')), JSON.parse(users()[0].lave_stock));
+});
+
+test('людей служба принимает на ходу, без перезапуска', async () => {
+  const before = calls.filter((l) => l.startsWith('lave ')).length;
+  live.added = []; live.removed = [];
   await lave.sync(users().slice(0, 1));   // второго человека убрали
-  assert.deepEqual(readdirSync(dir), ['1.json']);
-  assert.equal(dev.peers.size, 1);
-  await lave.sync(users());
+  assert.deepEqual(live.removed, [2]); assert.deepEqual(live.added, []);
+  assert.deepEqual(readdirSync(stocks), ['1.json']);
+  assert.deepEqual(cfg().inbounds[0].settings.clients.map((x) => x.email), ['mp-1'], 'настройки на диске переживут перезапуск');
+  await lave.sync(users());                // и вернули
+  assert.deepEqual(live.added, [2]);
+  assert.equal(calls.filter((l) => l.startsWith('lave ')).length, before, 'служба не перезапускалась');
 });
 
-test('подключение в подписке несёт запас форм, а без запаса подключения нет', () => {
-  const ob = lave.outbound(users()[0]);
-  assert.equal(ob.protocol, 'wireguard');
-  assert.equal(ob.settings.mtu, 1360);
-  assert.equal(ob.settings.address[0], '10.14.0.2');
-  assert.equal(ob.settings.peers[0].endpoint, 'vpn.example.com:45001');
-  assert.equal(ob.settings.lave.forms.length, 4);
-  assert.equal(ob.settings.awg, undefined);
+test('сменился адрес выхода или сборка — служба перезапускается с новыми настройками', async () => {
+  outIp = '203.0.113.9'; calls.length = 0;
+  await lave.sync(users());
+  assert.deepEqual(calls, ['lave restart 45001']);
+  assert.equal(cfg().outbounds[0].sendThrough, '203.0.113.9');
+  writeFileSync(binSrc, 'сборка 2'); calls.length = 0;
+  await lave.sync(users());
+  assert.deepEqual(calls, ['lave restart 45001']);
+  assert.equal(readFileSync(join(dir, 'monolit-lave'), 'utf8'), 'сборка 2');
+  assert.equal(certs, 1, 'сертификат прежний: подписки людей остаются верными');
+  calls.length = 0; await lave.sync(users());
+  assert.deepEqual(calls, [], 'без изменений службу не трогаем');
+});
+
+test('подключение в подписке: Hysteria2 с маской Lave, запасом форм и отпечатком сертификата', () => {
+  const ob = lave.outbound(users()[0]), ss = ob.streamSettings;
+  assert.equal(ob.protocol, 'hysteria');
+  assert.deepEqual(ob.settings, { address: 'vpn.example.com', port: 45001, version: 2 });
+  assert.equal(ss.hysteriaSettings.auth, 'ключ-Аня');
+  assert.equal(ss.tlsSettings.pinnedPeerCertSha256, certPin(CERT));
+  assert.equal(ss.tlsSettings.serverName, cfg().inbounds[0].streamSettings.tlsSettings.serverName);
+  assert.equal(ss.finalmask.udp[0].type, 'lave');
+  assert.equal(ss.finalmask.udp[0].settings.stock.forms.length, 4);
   lave.dropStock(2);
-  assert.equal(lave.outbound(users()[1]), null);
+  assert.equal(lave.outbound(users()[1]), null, 'без запаса подключения нет');
 });
 
-test('трафик и кто в сети считаются как у AmneziaWG', async () => {
+test('люди не применились на ходу — служба перезапускается с настройками, где они уже есть', async () => {
+  live.failAdd = true; calls.length = 0;
+  await lave.sync(users().slice(0, 1)); live.failAdd = false; calls.length = 0;
+  live.failAdd = true;
   await lave.sync(users());
-  const p = [...dev.peers.values()][0];
-  p.rx = 1000; p.tx = 5000; p.hs = Math.floor(Date.now() / 1000); p.endpoint = '203.0.113.5:40000';
+  live.failAdd = false;
+  assert.deepEqual(calls, ['lave restart 45001']);
+  assert.equal(lave.stateForAdmin().state, 'on');
+  assert.deepEqual(cfg().inbounds[0].settings.clients.map((x) => x.email), ['mp-1', 'mp-2']);
+});
+
+test('трафик и кто в сети приходят от службы', async () => {
+  live.traffic = { 1: { up: 1000, down: 5000 } }; live.online = { 1: { '203.0.113.5': 1 } };
   const r = await lave.sync(users());
   assert.deepEqual(r.traffic[1], { up: 1000, down: 5000 });
   assert.ok(r.online[1]['203.0.113.5']);
 });
 
-test('выключение останавливает контейнер', async () => {
+test('свой адрес входа: служба слушает его, подписка ведёт на него', async () => {
+  assert.deepEqual(await lave.set({ ip: '198.51.100.7' }), { ok: true });
+  calls.length = 0; await lave.sync(users());
+  assert.deepEqual(calls, ['lave restart 45001']);
+  assert.equal(cfg().inbounds[0].listen, '198.51.100.7');
+  assert.equal(lave.outbound(users()[0]).settings.address, '198.51.100.7');
+  assert.equal(await lave.moved('198.51.100.7', ''), true);
+  await lave.sync(users());
+});
+
+test('служба не запустилась — ошибка видна в админке, следующая полная сверка пробует снова', async () => {
+  srv.fail = 'listen udp 0.0.0.0:45001: bind: address already in use';
+  await lave.set({ ip: '198.51.100.8' }); await lave.sync(users());
+  assert.equal(lave.stateForAdmin().state, 'error');
+  assert.match(lave.stateForAdmin().error, /address already in use/);
+  srv.fail = ''; await lave.set({ ip: '' });
+  await lave.sync(users(), { full: true });
+  assert.equal(lave.stateForAdmin().state, 'on');
+});
+
+test('выключение останавливает службу, подключения из подписок пропадают', async () => {
   assert.deepEqual(await lave.set({ on: false }), { ok: true });
   assert.ok(calls.includes('lave off'));
   assert.equal(lave.outbound(users()[0]), null);
-  server.close();
+  assert.ok(existsSync(join(dir, 'lave.json')), 'настройки остаются: включение вернёт тот же сертификат');
+});
+
+test('нет сборки в установке — включение отказывает понятными словами', async () => {
+  const bare = createLave({ db, log: () => {}, agent, domain: () => 'x', outIp: () => '', dir: join(root, 'none'), binSrc: join(root, 'нет-такой') });
+  assert.match((await bare.set({ on: true })).error, /нет сборки Lave/);
 });

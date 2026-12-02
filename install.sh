@@ -193,17 +193,19 @@ ok "Адреса: ${IPS:-нет}; ${MEM} МБ памяти, ${FREE} МБ сво�
 # ================= 2. Docker и образ =================
 step "Готовлю образ админки"
 if ! command -v docker >/dev/null; then info "Ставлю Docker"; curl -fsSL https://get.docker.com | sh >>"$LOG" 2>&1 || die "Docker не установился"; ok "Docker $(docker --version | grep -oE "[0-9]+.[0-9]+.[0-9]+" | head -1)"; fi
-# Ворота нод (протокол Basalt) — готовые сборки из того же выпуска, в образ они попадают как /app/gate. Не скачались —
-# админка работает как раньше, а Basalt в ней недоступен и говорит почему
+# Ворота (протокол Basalt) и служба Lave — готовые сборки из того же выпуска, в образ они попадают как /app/gate.
+# Не скачались — админка работает как раньше, а Basalt и Lave в ней недоступны и говорят почему
 GV=$(cat "$SRC/VERSION" 2>/dev/null || true)
 if [[ "$GV" =~ ^[0-9]+.[0-9]+.[0-9]+$ ]]; then
   mkdir -p "$SRC/gate-bin"
-  for GA in amd64 arm64; do
-    GF="$SRC/gate-bin/monolit-gate-linux-$GA"
+  case "$(uname -m)" in aarch64) GH=arm64 ;; *) GH=amd64 ;; esac
+  for GA in amd64 arm64; do for GN in gate lave; do
+    [ "$GN" = lave ] && [ "$GA" != "$GH" ] && continue   # ворота нужны и нодам другой архитектуры, служба Lave — только этому серверу
+    GF="$SRC/gate-bin/monolit-$GN-linux-$GA"
     if [ ! -s "$GF" ] || [ "$(cat "$SRC/gate-bin/.version" 2>/dev/null || true)" != "$GV" ]; then
-      if curl -fsSL -m 180 "https://github.com/${MP_REPO:-rawsense/monolit-proxy}/releases/download/v$GV/monolit-gate-linux-$GA" -o "$GF.new" 2>>"$LOG" && head -c 4 "$GF.new" | grep -q ELF; then mv "$GF.new" "$GF"; else rm -f "$GF.new"; fi
+      if curl -fsSL -m 300 "https://github.com/${MP_REPO:-rawsense/monolit-proxy}/releases/download/v$GV/monolit-$GN-linux-$GA" -o "$GF.new" 2>>"$LOG" && head -c 4 "$GF.new" | grep -q ELF; then mv "$GF.new" "$GF"; else rm -f "$GF.new"; fi
     fi
-  done
+  done; done
   echo "$GV" > "$SRC/gate-bin/.version"
 fi
 run docker build -t monolit-proxy "$SRC" || die "Образ не собрался"
