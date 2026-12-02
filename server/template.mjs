@@ -42,7 +42,7 @@ export function renderOne(parsed, kind, { user, server }, opts = {}) {
     const qp = ((ob.streamSettings.finalmask ||= {}).quicParams ||= {});
     qp.keepAlivePeriod ??= 3; qp.maxIdleTimeout ??= 8;
   }
-  const remark = opts.remark || `${server.name} ${{ vision: 'Vision', hy2: 'Hysteria2', xhttp: 'XHTTP', awg: 'AmneziaWG' }[kind]}`;
+  const remark = opts.remark || `${server.name} ${{ vision: 'Vision', hy2: 'Hysteria2', xhttp: 'XHTTP', awg: 'AmneziaWG', lave: 'Lave' }[kind]}`;
   const text = subst(parsed.tpl, { ...vars, PROXY_OUTBOUND: JSON.stringify(ob), REMARK: jstr(remark) });
   const left = /\$\{[A-Za-z_][A-Za-z0-9_]*\}|"\$[A-Za-z_][A-Za-z0-9_]*"/.exec(text);
   if (left) throw new Error(`в шаблоне осталась неизвестная переменная ${left[0]}`);

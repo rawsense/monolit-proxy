@@ -334,5 +334,52 @@ case "$cmd" in
       state) docker ps -a --filter name=^monolit-awg$ --format '{{.State}}' 2>/dev/null | head -1; fin 0 ;;
       *) fin 2 ;;
     esac ;;
+  lave)  # lave on ПОРТ [IP выхода|-] [АДРЕС|-] | lave off | lave state — сервер Lave в отдельном контейнере monolit-lave
+    NETN=monolit-lave; SUB=172.31.214.0/24; SRC=${MP_SRC:-/opt/monolit-src}/lave
+    snat_drop() { iptables -t nat -S POSTROUTING 2>/dev/null | grep -- '--comment monolit-lave' | sed 's/^-A/-D/' | while read -r r; do eval "iptables -t nat $r" 2>/dev/null; done; }
+    case "$a1" in
+      on)
+        num "$a2" || fin 2
+        read -r rest bind _ <<<"$rest"; [ "$rest" = - ] && rest=""; [ "${bind:-}" = - ] && bind=""
+        [ -z "$rest" ] || [[ "$rest" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || { echo "плохой адрес выхода"; fin 2; }
+        [ -z "${bind:-}" ] || [[ "$bind" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || { echo "плохой адрес"; fin 2; }
+        [ -z "${bind:-}" ] || ip -4 -o addr show 2>/dev/null | grep -q " inet $bind/" || { echo "адреса $bind на сервере нет"; fin 1; }
+        [ -f "$SRC/Dockerfile" ] || { echo "нет файлов сборки Lave: $SRC"; fin 1; }
+        # образ собирается из исходников рядом: метка — отпечаток всех файлов сборки
+        img="monolit-lave:$(find "$SRC" -type f \( -name '*.go' -o -name 'go.*' -o -name Dockerfile -o -name start.sh \) ! -name '*_test.go' -print0 | sort -z | xargs -0 cat | sha256sum | cut -c1-12)"
+        if ! docker image inspect "$img" >/dev/null 2>&1; then
+          docker build -t "$img" "$SRC" > /tmp/monolit-lave-build.log 2>&1 || { tail -n 12 /tmp/monolit-lave-build.log; fin 1; }
+        fi
+        docker network inspect "$NETN" >/dev/null 2>&1 || docker network create --subnet "$SUB" "$NETN" >/dev/null 2>&1 || { echo "не создалась сеть $NETN ($SUB)"; fin 1; }
+        cur=$(docker inspect monolit-lave --format '{{.Config.Image}} {{range $p, $b := .HostConfig.PortBindings}}{{$p}}{{range $b}}@{{.HostIp}}{{end}}{{end}}' 2>/dev/null)
+        if [ "$cur" != "$img $a2/udp@${bind:-}" ]; then
+          docker rm -f monolit-lave >/dev/null 2>&1
+          mkdir -p /run/monolit/lave/stocks
+          docker run -d --name monolit-lave --restart unless-stopped --network "$NETN" --cap-add NET_ADMIN --device /dev/net/tun \
+            --sysctl net.ipv4.ip_forward=1 --sysctl net.ipv4.conf.all.src_valid_mark=1 \
+            -p "${bind:+$bind:}$a2:$a2/udp" -v /run/monolit/lave:/var/run/amneziawg "$img" >/dev/null 2>/tmp/monolit-lave-run.log || { tail -n 4 /tmp/monolit-lave-run.log; fin 1; }
+        else
+          docker update --restart unless-stopped monolit-lave >/dev/null 2>&1; docker start monolit-lave >/dev/null 2>&1
+        fi
+        # выход с выбранного адреса сервера: правило не переживает перезагрузку, админка повторяет «lave on» при сверке
+        want=""; [ -n "$rest" ] && ip -4 -o addr show 2>/dev/null | grep -q " inet $rest/" && want="-s $SUB ! -d $SUB -m comment --comment monolit-lave -j SNAT --to-source $rest"
+        have=$(iptables -t nat -S POSTROUTING 2>/dev/null | grep -- '--comment monolit-lave' | sed 's/^-A POSTROUTING //')
+        if [ "$have" != "$want" ]; then snat_drop; [ -n "$want" ] && iptables -t nat -I POSTROUTING $want; fi
+        if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then ufw allow "$a2/udp" >/dev/null 2>&1
+        elif command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then firewall-cmd -q --permanent --add-port="$a2/udp" && firewall-cmd -q --reload; fi
+        for i in $(seq 1 25); do [ -S /run/monolit/lave/lave0.sock ] && break; sleep 0.2; done
+        [ -S /run/monolit/lave/lave0.sock ] || { echo "Lave не запустился"; docker logs --tail 6 monolit-lave 2>&1; fin 1; }
+        echo ok; fin 0 ;;
+      off)
+        port=$(docker inspect monolit-lave --format '{{range $p, $_ := .HostConfig.PortBindings}}{{$p}}{{end}}' 2>/dev/null | cut -d/ -f1)
+        docker rm -f monolit-lave >/dev/null 2>&1; snat_drop
+        if num "${port:-x}"; then
+          if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then ufw delete allow "$port/udp" >/dev/null 2>&1
+          elif command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then firewall-cmd -q --permanent --remove-port="$port/udp" && firewall-cmd -q --reload; fi
+        fi
+        fin 0 ;;
+      state) docker ps -a --filter name=^monolit-lave$ --format '{{.State}}' 2>/dev/null | head -1; fin 0 ;;
+      *) fin 2 ;;
+    esac ;;
   *) echo "нет такой команды"; fin 2 ;;
 esac

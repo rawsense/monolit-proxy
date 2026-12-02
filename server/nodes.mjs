@@ -16,8 +16,8 @@ const J = (s, d) => { try { return JSON.parse(s) } catch { return d } };
 export const LINK = (id) => `mpn-${id}`;                       // клиент «нода → следующий сервер», в трафик людей не идёт
 // basalt — свой протокол: XHTTP по HTTP/3 через «ворота» на UDP 443 ноды, с запасным путём по TCP (тот же XHTTP
 // внутри Reality). Название для людей задаётся здесь, одной строкой, и в клиенте — одной: менять только их
-export const PROTO = { vision: 'Vision', xhttp: 'XHTTP', hy2: 'Hysteria2', reality: 'Reality', awg: 'AmneziaWG', basalt: 'Basalt' };
-const LOCAL = ['vision', 'xhttp', 'hy2', 'awg', 'basalt'];     // basalt — тоже не вход Xray: ворота перед входом XHTTP               // awg — не вход Xray: отдельный сервер AmneziaWG (awg.mjs)
+export const PROTO = { vision: 'Vision', xhttp: 'XHTTP', hy2: 'Hysteria2', reality: 'Reality', awg: 'AmneziaWG', basalt: 'Basalt', lave: 'Lave' };
+const LOCAL = ['vision', 'xhttp', 'hy2', 'awg', 'basalt', 'lave'];     // basalt — тоже не вход Xray: ворота перед входом XHTTP               // awg — не вход Xray: отдельный сервер AmneziaWG (awg.mjs)
 const NODE_TLS = ['vision', 'hy2', 'basalt'];                           // входы ноды, которым нужен её домен и сертификат
 const NODE_443 = ['reality', 'xhttp'];                        // входы ноды на её 443 без домена
 // XHTTP на ноде: Reality отдаёт ему своих клиентов, приславших не Vision, а HTTP/2 (fallbacks). Наружу — только 443
@@ -74,9 +74,10 @@ const PAGE = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta n
 <body><form onsubmit="event.preventDefault();this.querySelector('p').textContent='Неверный логин или пароль'"><h1>Вход</h1><input placeholder="Логин" autocomplete="username"><input type="password" placeholder="Пароль" autocomplete="current-password"><button>Войти</button><p></p></form></body></html>
 `;
 
-export function createNodes({ db, xray, log, dayOf, server, users, awg, exits }) {
+export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, exits }) {
+  const WG = (k) => k === 'awg' || k === 'lave';   // не входы Xray: отдельные серверы на WireGuard
   // входы этого сервера: что нашлось в конфиге Xray, плюс AmneziaWG, если он включён
-  const detect = () => ({ ...xray.detect(), ...(awg?.ready() ? { awg: { port: awg.conf().port } } : {}), ...(server().basalt ? { basalt: server().basalt } : {}) });
+  const detect = () => ({ ...xray.detect(), ...(awg?.ready() ? { awg: { port: awg.conf().port } } : {}), ...(lave?.ready() ? { lave: { port: lave.conf().port } } : {}), ...(server().basalt ? { basalt: server().basalt } : {}) });
   db.exec(`
     CREATE TABLE IF NOT EXISTS nodes (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -164,8 +165,8 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
   // Какие входы этого сервера нужны людям: только те, что есть в наборах
   // Входы этого сервера, на которые пускать человека: только те, что есть в его наборе.
   // Иначе подключение, убранное из набора, продолжало работать у того, кто не обновил подписку (29.11.2026)
-  const userKinds = (u) => { const want = new Set(linesOf(kitOf(u).id).filter((l) => l.enabled && !entry(l)).map((l) => l.proto === 'basalt' ? 'xhttp' : l.proto)); return LOCAL.filter((k) => k !== 'awg' && k !== 'basalt' && want.has(k)) };
-  const kindsOn = (d = xray.detect()) => { const want = new Set(linesOn().filter((l) => !entry(l)).map((l) => l.proto === 'basalt' ? 'xhttp' : l.proto)); return LOCAL.filter((k) => k !== 'awg' && k !== 'basalt' && want.has(k) && d[k]) };
+  const userKinds = (u) => { const want = new Set(linesOf(kitOf(u).id).filter((l) => l.enabled && !entry(l)).map((l) => l.proto === 'basalt' ? 'xhttp' : l.proto)); return LOCAL.filter((k) => !WG(k) && k !== 'basalt' && want.has(k)) };
+  const kindsOn = (d = xray.detect()) => { const want = new Set(linesOn().filter((l) => !entry(l)).map((l) => l.proto === 'basalt' ? 'xhttp' : l.proto)); return LOCAL.filter((k) => !WG(k) && k !== 'basalt' && want.has(k) && d[k]) };
   // Клиенты нод на входе Vision этого сервера: через них идут люди, пришедшие по мосту
   // Нода ходит дальше своим ключом, а для людей с выходом — ключом на этот выход: так сервер знает, в какой прокси их вести
   const linkUser = (n, k) => k ? { id: lineUuid(n.link_uuid, k), email: `${LINK(n.id)}-${k}` } : { id: n.link_uuid, email: LINK(n.id) };
@@ -183,7 +184,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
   const keyed = (u, k) => ({ id: u.id, uuid: lineUuid(u.uuid, k), hy2: lineUuid(u.hy2, k), email: `mp-${u.id}-${k}` });
   const lineUser = (u, l) => { const k = !entry(l) && exits.key(exits.eff(u, l)); return k ? { ...u, ...keyed(u, k) } : u };
   // Ключи выходов, которые нужны человеку на входах этого сервера
-  const userKeys = (u) => [...new Set(forUser(u).filter((l) => !entry(l) && l.proto !== 'awg').map((l) => exits.key(exits.eff(u, l))).filter(Boolean))].map((k) => keyed(u, k));
+  const userKeys = (u) => [...new Set(forUser(u).filter((l) => !entry(l) && !WG(l.proto)).map((l) => exits.key(exits.eff(u, l))).filter(Boolean))].map((k) => keyed(u, k));
   // Выходы на этом сервере: люди на его входах и люди, пришедшие по мосту
   function exitGroups(d = xray.detect()) {
     const t = now(), g = new Map(), add = (users, inboundTag, e) => { const k = exits.key(e) + '|' + (inboundTag || ''); (g.get(k) || g.set(k, { users: [], inboundTag, exit: e }).get(k)).users.push(...users) };
@@ -209,6 +210,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
   function forUser(u) { const d = detect(); return linesOf(kitOf(u).id).filter((l) => l.enabled && usable(l, d)) }
   // Кому из людей нужен пользователь на сервере AmneziaWG: у кого в наборе есть такое подключение
   const wantsAwg = (u) => forUser(u).some((l) => !entry(l) && l.proto === 'awg');
+  const wantsLave = (u) => forUser(u).some((l) => !entry(l) && l.proto === 'lave');
   // opts.awg — клиент понимает AmneziaWG внутри JSON (monolit client); остальным такой конфиг не отдаём: он бы у них не заработал.
   // opts.hy2 — то же для Hysteria2, но причина другая: monolit client начинает соединение QUIC как Chrome, остальные —
   // как библиотека quic-go. Чужой клиент на том же порту выдаёт сервер, поэтому Hysteria2 получает только свой
@@ -246,6 +248,8 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
         out.push(cfg); continue;
       }
       if (!e && l.proto === 'awg') { const ob = opts.awg && awg.outbound(u); if (ob) out.push(renderOne(parsed, 'awg', { user: u, server: srv }, { remark: l.name, ob })); continue }
+      // Lave понимает только monolit client; пока запас форм человека не собран, подключения нет
+      if (!e && l.proto === 'lave') { const ob = opts.lave && lave.outbound(u); if (ob) out.push(renderOne(parsed, 'lave', { user: u, server: srv }, { remark: l.name, ob })); continue }
       const kind = !e ? l.proto : l.proto === 'hy2' ? 'hy2' : 'vision';
       if (!parsed.outbounds[kind]) continue;
       // основной вход этого сервера в режиме Reality: тот же ключ человека, другая защита соединения
@@ -272,7 +276,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
       const e = entry(l), n = e && byId(e), name = encodeURIComponent(l.name), lu = lineUser(u, l);
       // AmneziaWG: ссылка vpn:// для приложения AmneziaVPN. В общий список ссылок подписки она не идёт: другие приложения её не понимают
       if (!e && l.proto === 'awg') { const url = awg.vpnLink(u, l.name); if (url) out.push({ name: l.name, proto: PROTO.awg, url, own: true }); continue }
-      if (l.proto === 'basalt') continue;   // ссылкой не выражается: два пути под одним подключением
+      if (l.proto === 'basalt' || l.proto === 'lave') continue;   // ссылкой не выражается: два пути под одним подключением
       if (e && l.proto === 'hy2') push(l, `hysteria2://${encodeURIComponent(lineUuid(u.hy2, l.id))}@${n.domain}:443?sni=${n.domain}&alpn=h3#${name}`);
       else if (e && l.proto === 'vision') push(l, `vless://${lineUuid(u.uuid, l.id)}@${n.domain}:${VISION_PORT}?encryption=none&security=tls&type=tcp&flow=xtls-rprx-vision&sni=${n.domain}&fp=${fp}#${name}`);
       else if (e && l.proto === 'xhttp') push(l, `vless://${lineUuid(u.uuid, l.id)}@${n.addr}:443?encryption=none&security=reality&type=xhttp&mode=auto&path=%2F${n.xhttp_path}&extra=${encodeURIComponent(JSON.stringify({ xmux: XMUX }))}&sni=${sni(n)}&fp=${fp}&pbk=${n.pub}&sid=${n.sid}#${name}`);
@@ -467,7 +471,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
     return {
       main: { day: Number(db.prepare('SELECT SUM(up + down) AS s FROM traffic_daily WHERE day = ?').get(dayOf(t))?.s || 0), protos: LOCAL.filter((k) => d[k]), reality: !!d.vision?.reality,
         // порты входов — для списка протоколов в админке: какой протокол на каком порту, помнить не нужно
-        ports: { vision: ['TCP', d.vision?.port || 443], xhttp: ['TCP', 443], hy2: ['UDP', d.hy2?.port || 443], awg: ['UDP', d.awg?.port || 0], basalt: ['UDP', d.basalt?.port || 443] } },
+        ports: { vision: ['TCP', d.vision?.port || 443], xhttp: ['TCP', 443], hy2: ['UDP', d.hy2?.port || 443], awg: ['UDP', d.awg?.port || 0], lave: ['UDP', d.lave?.port || 0], basalt: ['UDP', d.basalt?.port || 443] } },
       node_ports: { reality: ['TCP', 443], xhttp: ['TCP', 443], vision: ['TCP', VISION_PORT], hy2: ['UDP', 443], basalt: ['UDP', 443] },
       proto_names: PROTO,   // названия протоколов для интерфейса — отсюда, чтобы менять в одном месте
       nodes: all().map((n) => { const i = J(n.info, {}), on = online.get(n.id);
@@ -505,7 +509,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, exits })
     const nm = (id) => id ? byId(id).name : server().name;
     const name = cleanName(b.name ?? old?.name, 40) || (via ? `${nm(out)} через «${nm(via)}»` : e ? nm(out) : `${nm(0)} ${PROTO[proto]}`);
     const x = exits.pick(b, old); if (x.error) return x;
-    return { out, via, proto, name, ...x, exit_id: proto === 'awg' ? 0 : x.exit_id };
+    return { out, via, proto, name, ...x, exit_id: WG(proto) ? 0 : x.exit_id };
   }
   function newKeys() {
     const { publicKey, privateKey } = generateKeyPairSync('x25519');

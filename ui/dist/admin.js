@@ -5241,7 +5241,7 @@ var qrcode = function() {
     if (document.activeElement?.form !== sForm) $('mp-socks-f').hidden = !s.on
     if (s.on) window.mpAdmin.setCopy($('mp-socks-url'), $('mp-socks-copy'), socksUrl())
     $('mp-mtg').hidden = !M.managed || !M.mtg
-    paintAwg()
+    paintAwg(); paintLave()
     if (M.mtg) { $('mp-mtg-on').checked = ST?.mtg === 'running'; window.mpAdmin.setCopy($('mp-mtg-url'), $('mp-mtg-copy'), M.mtg.link) }
   }
   for (const k of ['hy2', 'xhttp', 'basalt']) $('mp-pr-' + k).addEventListener('change', async (e) => {
@@ -5284,11 +5284,28 @@ var qrcode = function() {
   // ---------- прямой вход по UDP только с названных адресов ----------
   const gForm = $('mp-guard')
   const GUARD_DEMO = { on: false, list: '', ports: [443, 49850], nodes: 1, mine: '203.0.113.5' }
+  // Lave — такой же отдельный контейнер, как AmneziaWG; название берётся из общего списка названий протоколов
+  const LAVE_HINT = 'Свой вид пакетов у каждого человека, только для monolit client'
+  let lavePoll = 0
+  function paintLave() {
+    const a = window.mpAdmin.state()?.lave || { on: false, state: 'off' }, sw = $('mp-pr-lave')
+    $('mp-pr-lave-n').textContent = window.mpAdmin.state()?.proto_names?.lave || 'Lave'
+    if (document.activeElement !== sw) sw.checked = a.on
+    sw.disabled = a.state === 'starting'
+    $('mp-pr-lave-h').textContent = a.state === 'starting' ? 'Ставится. В первый раз это несколько минут'
+      : a.state === 'error' ? a.error || 'Не запустился' : a.state === 'on' ? `UDP ${a.port}. Добавьте его в набор подключений` : LAVE_HINT
+    const sel = $('mp-pr-lave-ip'), list = [...new Set([...IPS, ...(a.ip ? [a.ip] : [])])]
+    $('mp-pr-lave-ip-f').hidden = !a.on || list.length < 2
+    if (document.activeElement !== sel) { sel.replaceChildren(...[['', 'Все адреса сервера'], ...list.map((x) => [x, x])].map(([v, t]) => new Option(t, v))); sel.value = a.ip || '' }
+    sel.disabled = a.state === 'starting'
+    clearInterval(lavePoll)
+    if (a.state === 'starting' && !window.mpAdmin.demo()) lavePoll = setInterval(async () => { await window.mpAdmin.refresh(); paintLave() }, 4000)
+  }
   function paintGuard() {
     const g = window.mpAdmin.state()?.guard || GUARD_DEMO, busyHere = gForm.contains(document.activeElement)
     if (!busyHere) { gForm.on.checked = g.on; gForm.list.value = g.list }
     $('mp-guard-f').hidden = !gForm.on.checked
-    $('mp-guard-h').textContent = !g.ports.length ? 'На этом сервере нет входов по UDP' : g.on ? `Открыт адресам из списка${g.nodes ? ' и нодам' : ''}, UDP ${g.ports.join(' и ')}` : 'Hysteria2 и AmneziaWG этого сервера закрыты для остальных'
+    $('mp-guard-h').textContent = !g.ports.length ? 'На этом сервере нет входов по UDP' : g.on ? `Открыт адресам из списка${g.nodes ? ' и нодам' : ''}, UDP ${g.ports.join(' и ')}` : 'Входы по UDP этого сервера закрыты для остальных'
     const mine = $('mp-guard-mine'), has = gForm.list.value.split(/\n/).some((l) => l.trim().split(/\s+/)[0] === g.mine)
     mine.hidden = !g.mine || has
     mine.querySelector('span').textContent = 'Добавить мой адрес ' + g.mine
@@ -5318,6 +5335,22 @@ var qrcode = function() {
       else window.mpAdmin.setState(await window.mpAdmin.api('PATCH', 'api/awg', { on }))
       toast({ type: 'success', title: on ? 'AmneziaWG включается' : 'AmneziaWG выключен' })
     } catch (err) { e.target.checked = !on; fail(err) } finally { e.target.disabled = false; paintAwg() }
+  })
+  $('mp-pr-lave').addEventListener('change', async (e) => {
+    const on = e.target.checked; e.target.disabled = true
+    try {
+      if (window.mpAdmin.demo()) { const s = window.mpAdmin.state(); s.lave = { on, port: 51877, state: on ? 'on' : 'off', error: '' }; window.mpAdmin.setState(s) }
+      else window.mpAdmin.setState(await window.mpAdmin.api('PATCH', 'api/lave', { on }))
+      toast({ type: 'success', title: on ? 'Lave включается' : 'Lave выключен' })
+    } catch (err) { e.target.checked = !on; fail(err) } finally { e.target.disabled = false; paintLave(); paintGuard() }
+  })
+  $('mp-pr-lave-ip').addEventListener('change', async (e) => {
+    const ip = e.target.value
+    try {
+      if (window.mpAdmin.demo()) { const s = window.mpAdmin.state(); s.lave = { ...s.lave, ip }; window.mpAdmin.setState(s) }
+      else window.mpAdmin.setState(await window.mpAdmin.api('PATCH', 'api/lave', { ip }))
+      toast({ type: 'success', title: 'Адрес Lave изменён', text: 'Обновите подписку в приложениях' })
+    } catch (err) { fail(err) } finally { e.target.blur(); paintLave() }
   })
   $('mp-pr-awg-ip').addEventListener('change', async (e) => {
     const ip = e.target.value
@@ -5820,7 +5853,7 @@ var qrcode = function() {
   const busy = async (btn, fn) => { btn.disabled = true; btn.classList.add('is-loading'); try { return await fn() } finally { btn.disabled = false; btn.classList.remove('is-loading') } }
   const plural = (n, a, b, c) => { const m = n % 10, h = n % 100; return m === 1 && h !== 11 ? a : m >= 2 && m <= 4 && (h < 10 || h >= 20) ? b : c }
   // названия приходят с сервера (proto_names); здесь — запас для демо без сервера
-  const PROTO = new Proxy({ vision: 'Vision', xhttp: 'XHTTP', hy2: 'Hysteria2', reality: 'Reality', awg: 'AmneziaWG', basalt: 'Basalt' }, { get: (t, k) => A.state?.()?.proto_names?.[k] ?? t[k] })
+  const PROTO = new Proxy({ vision: 'Vision', xhttp: 'XHTTP', hy2: 'Hysteria2', reality: 'Reality', awg: 'AmneziaWG', basalt: 'Basalt', lave: 'Lave' }, { get: (t, k) => A.state?.()?.proto_names?.[k] ?? t[k] })
   const named = (s) => esc(s).replace(/((?:\p{Regional_Indicator}{2})|\u{1F3F4}[\u{E0061}-\u{E007A}]+\u{E007F})\s*/gu, '<span class="mp-flag">$1</span>')
   const S = () => A.state()
   // разметку меняем, только когда она правда другая: обновление раз в минуту не сбивает фокус и перетаскивание
@@ -6087,7 +6120,7 @@ var qrcode = function() {
   }
   let filling = false, lineExit = [0, 'direct']
   // AmneziaWG идёт мимо Xray: выход ему не задать
-  const fillExit = () => window.mpExits?.fill(lForm.exit, lForm.exit_fail, lineExit[0], lineExit[1], 'Как у человека', lForm.proto.value === 'awg' ? 'Нельзя для AmneziaWG' : '')
+  const fillExit = () => window.mpExits?.fill(lForm.exit, lForm.exit_fail, lineExit[0], lineExit[1], 'Как у человека', lForm.proto.value === 'awg' ? 'Нельзя для AmneziaWG' : lForm.proto.value === 'lave' ? 'Нельзя для Lave' : '')
   lForm.proto.addEventListener('change', () => { if (lForm.exit.options.length && !lForm.exit.disabled) lineExit = [Number(lForm.exit.value) || 0, lForm.exit_fail.value]; fillExit() })
   function openLine(l) {
     lineId = l ? l.id : 0; filling = true

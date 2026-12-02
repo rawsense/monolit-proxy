@@ -10,6 +10,7 @@ import { createManager, PRESETS, agent, staleFwd, netsaveDue, alertPlan } from '
 import { createWatch, tgSend, tgFindChat, resolve4 } from './watch.mjs';
 import { createNodes } from './nodes.mjs';
 import { createAwg } from './awg.mjs';
+import { createLave } from './lave.mjs';
 import { createGuard } from './guard.mjs';
 import { ownAddrs } from './nodes.mjs';
 import { createExits, parseProxy, checkProxy, flagOf } from './exits.mjs';
@@ -65,12 +66,14 @@ const users = () => db.prepare('SELECT * FROM users ORDER BY id').all();
 const userById = id => db.prepare('SELECT * FROM users WHERE id = ?').get(id);
 // AmneziaWG — отдельный сервер рядом с Xray; после его запуска сразу сверяем пользователей
 const awg = createAwg({ db, log, agent, domain: () => getSetting(db, 'domain'), outIp: () => getSetting(db, 'out_ip', ''), onReady: () => { queueSync({ full: true }) } });
+// Lave — такой же отдельный сервер, как AmneziaWG, только вид пакетов у каждого человека свой (lave.mjs)
+const lave = createLave({ db, log, agent, domain: () => getSetting(db, 'domain'), outIp: () => getSetting(db, 'out_ip', ''), onReady: () => { queueSync({ full: true }) } });
 const exits = createExits({ db, log });
 const cf = createCf({ db, log });   // A-запись домена в Cloudflare: меняется сама при переводе VPN на другой адрес
-const nodes = createNodes({ db, xray, log, dayOf, server: serverCtx, users, awg, exits });
+const nodes = createNodes({ db, xray, log, dayOf, server: serverCtx, users, awg, lave, exits });
 // прямой вход по UDP (Hysteria2, AmneziaWG этого сервера) только с адресов из списка и с нод: guard.mjs
 const guard = createGuard({ get: (k) => getSetting(db, k, ''), set: (k, v) => setSetting(db, k, v), agent, own: ownAddrs, log: (m) => log(m),
-  ports: () => { const d = xray.detect(), out = []; if (d.hy2?.port) out.push(d.hy2.port); const bs = mgr.basalt(); if (bs && !out.includes(bs.port)) out.push(bs.port); try { if (awg.ready()) out.push(awg.conf().port) } catch {} return out },
+  ports: () => { const d = xray.detect(), out = []; if (d.hy2?.port) out.push(d.hy2.port); const bs = mgr.basalt(); if (bs && !out.includes(bs.port)) out.push(bs.port); try { if (awg.ready()) out.push(awg.conf().port) } catch {} try { if (lave.ready()) out.push(lave.conf().port) } catch {} return out },
   nodes: () => db.prepare("SELECT addr FROM nodes WHERE addr != ''").all().map((n) => n.addr) });
 let guardVisitor = '';   // адрес того, кто открыл админку: его предлагаем добавить в список
 exits.migrate();
@@ -153,9 +156,9 @@ function checkDevices(t) {
 }
 
 // AmneziaWG: пользователи, трафик и кто в сети. Отдельно от Xray: сбой одного не мешает другому
-async function awgSync(full) {
+async function awgSync(full, srv = awg, wants = nodes.wantsAwg) {
   const t = now(), day = dayOf(t);
-  const r = await awg.sync(users().filter(u => userState(u, t) === 'active' && nodes.wantsAwg(u)), { full });
+  const r = await srv.sync(users().filter(u => userState(u, t) === 'active' && wants(u)), { full });
   for (const [id, v] of Object.entries(r.traffic)) {
     db.prepare('UPDATE users SET up = up + ?, down = down + ?, last_active = ? WHERE id = ?').run(v.up, v.down, t, Number(id));
     db.prepare('INSERT INTO traffic_daily (user_id, day, up, down) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, day) DO UPDATE SET up = up + excluded.up, down = down + excluded.down').run(Number(id), day, v.up, v.down);
@@ -165,6 +168,7 @@ async function awgSync(full) {
 
 async function sync({ full = false } = {}) {
   const awgOnline = await awgSync(full).catch(e => { log('awg:', e.message); return {} });
+  const laveOnline = await awgSync(full, lave, nodes.wantsLave).catch(e => { log('lave:', e.message); return {} });
   try {
     xrayOk = await xray.apiAlive();
     if (!xrayOk) { syncError = 'API Xray не отвечает'; return; }
@@ -179,6 +183,7 @@ async function sync({ full = false } = {}) {
     online = await xray.online();
     for (const [id, ips] of Object.entries(nodes.onlineMap())) Object.assign(online[id] ||= {}, ips);   // кто подключён через ноды
     for (const [id, ips] of Object.entries(awgOnline)) Object.assign(online[id] ||= {}, ips);           // и через AmneziaWG
+    for (const [id, ips] of Object.entries(laveOnline)) Object.assign(online[id] ||= {}, ips);          // и через Lave
     checkDevices(t);
     const all = users(), KINDS = ['vision', 'hy2', 'xhttp'], want = new Set(all.filter(u => userState(u, t) === 'active').map(u => u.id));
     const was = applied || new Set();
@@ -377,6 +382,8 @@ function troubles(cert) {
   for (const x of exits.state()) if (x.ok === 0 && x.checked) out['exit:' + x.id] = [`выход «${x.name}» не отвечает`, `выход «${x.name}» снова отвечает`];
   const a = awg.stateForAdmin();
   if (a.on && a.state === 'error') out.awg = ['AmneziaWG не запустился: ' + String(a.error || '').slice(0, 160), 'AmneziaWG запустился'];
+  const lv = lave.stateForAdmin();
+  if (lv.on && lv.state === 'error') out.lave = ['Lave не запустился: ' + String(lv.error || '').slice(0, 160), 'Lave запустился'];
   const u = updateState().status;
   if (u?.state === 'failed' && t - u.at < 86400) out['update:' + u.at] = ['обновление не встало: ' + String(u.text || '').slice(0, 200), ''];
   if (cert?.left != null && cert.left < 10 * 86400) out.cert = [cert.left <= 0 ? 'сертификат домена истёк: сайт, подписки и Hysteria2 не работают' : `сертификат домена кончается через ${Math.max(1, Math.round(cert.left / 86400))} дн., продлить не получается`, 'сертификат домена продлён'];
@@ -503,6 +510,7 @@ async function afterMoved(from, to) {
   log('входящий адрес:', from, '→', to, f.code === 0 ? 'старый пересылается на новый' : 'старый отключён: ' + f.out.trim());
   // AmneziaWG жил на адресе VPN — переезжает вместе с ним: пересылка со старого адреса его порт не покрывает
   if (await awg.moved(from, to)) log('AmneziaWG переведён вслед за VPN:', from, '→', to);
+  if (await lave.moved(from, to)) log('Lave переведён вслед за VPN:', from, '→', to);
   await reconcile(); await reconcile();   // вторая — если первая уже шла и начала раньше перезапуска
   const domain = getSetting(db, 'domain'), dns = await resolve(domain);
   const rec = cf.on() ? ((await cf.state(domain)).ip === to ? ` A-запись ${domain} в Cloudflare изменена.` : ` A-запись в Cloudflare не изменилась: поменяйте её на ${to} сами.`)
@@ -530,6 +538,7 @@ function stateForAdmin() {
     ...nodes.state(),
     exits: exits.state(),
     awg: awg.stateForAdmin(),
+    lave: lave.stateForAdmin(),
     guard: guard.state(guardVisitor),
     users: users().map(u => ({ ...publicUser(u), url: subUrl(u) })),
     settings: { server_name: getSetting(db, 'server_name'), domain: getSetting(db, 'domain'), fp: getSetting(db, 'fp'), kinds: getSetting(db, 'kinds'), autoupdate: getSetting(db, 'autoupdate') === '1', support_url: getSetting(db, 'support_url'), update_hours: Number(getSetting(db, 'update_hours', '12')), login: getSetting(db, 'admin_login'),
@@ -607,6 +616,7 @@ async function adminApi(req, res, path) {
     const id = Number(m[1]); await xray.removeUser(id, ['vision', 'hy2', 'xhttp']);
     db.prepare('UPDATE users SET token = ?, uuid = ?, hy2 = ? WHERE id = ?').run(token(16), newUuid(), token(12), id);
     awg.dropKeys(id);   // новые ключи AmneziaWG появятся при сверке
+    lave.dropStock(id); // и новый запас форм Lave
     applied?.delete(id); await queueSync(); return json(res, 200, { user: { ...publicUser(userById(id)), url: subUrl(userById(id)) } });
   }
   if (m && !m[2] && req.method === 'DELETE') {
@@ -854,6 +864,7 @@ async function adminApi(req, res, path) {
   if (path === '/api/proto' && M === 'PATCH') return done(await mgr.proto.set(await readBody(req)));
   if (path === '/api/guard' && M === 'PATCH') { const r = await guard.save(await readBody(req)); if (r.error) return json(res, 400, { error: r.error }); guardVisitor = ipOf(req); return json(res, 200, stateForAdmin()); }
   if (path === '/api/awg' && M === 'PATCH') { const r = await awg.set(await readBody(req)); if (r.error) return json(res, 400, { error: r.error }); await queueSync({ full: true }); return json(res, 200, stateForAdmin()); }
+  if (path === '/api/lave' && M === 'PATCH') { const r = await lave.set(await readBody(req)); if (r.error) return json(res, 400, { error: r.error }); await queueSync({ full: true }); return json(res, 200, stateForAdmin()); }
   if (path === '/api/mtg' && M === 'POST') return done(await mgr.proto.mtg(!!(await readBody(req)).on));
   if ((mm = /^\/api\/history\/(\d+)(\/rollback)?$/.exec(path))) {
     if (mm[2] && M === 'POST') return done(await mgr.history.rollback(Number(mm[1])));
@@ -907,7 +918,7 @@ function subscription(req, res, tok, mode) {
   // AmneziaWG внутри JSON понимает только monolit client: остальным клиентам такой конфиг не отдаём
   // Hysteria2 — тоже только ему: у чужих клиентов она видна по первому пакету (nodes.render)
   const own = /monolit-client\//i.test(ua);
-  const body = st === 'active' && tpl ? nodes.render(tpl.parsed, u, ctx.server, { awg: own, hy2: own, basalt: own }) : [];
+  const body = st === 'active' && tpl ? nodes.render(tpl.parsed, u, ctx.server, { awg: own, lave: own, hy2: own, basalt: own }) : [];
   return send(res, 200, JSON.stringify(body, null, 2), { ...headers, 'content-type': 'application/json; charset=utf-8' });
 }
 

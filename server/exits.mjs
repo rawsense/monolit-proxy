@@ -149,7 +149,7 @@ export function createExits({ db, log }) {
 
   const own = (r) => { const x = r?.exit_id && byId(r.exit_id); return x ? { id: x.id, fail: r.exit_fail === 'block' ? 'block' : 'direct', udp: x.udp !== 0 } : null };
   // Выход человека на подключении: своё у подключения, иначе у человека. AmneziaWG идёт мимо Xray — без выхода
-  const eff = (u, l) => l?.proto === 'awg' ? null : own(l) || own(u);
+  const eff = (u, l) => (l?.proto === 'awg' || l?.proto === 'lave') ? null : own(l) || own(u);
   const key = (e) => e ? `x${e.id}${e.fail === 'block' ? 'b' : 'd'}` : '';
 
   // Правила для группы почт с одним выходом: UDP мимо прокси без UDP, остальное — в балансировщик

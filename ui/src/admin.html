@@ -277,11 +277,13 @@
         <label class="choice"><input type="checkbox" role="switch" class="switch" id="mp-pr-xhttp" data-k="xhttp"><span>XHTTP<small id="mp-pr-xhttp-h">Через nginx, если TCP режут</small></span></label>
         <label class="choice"><input type="checkbox" role="switch" class="switch" id="mp-pr-awg"><span>AmneziaWG<small id="mp-pr-awg-h">Отдельный сервер по UDP. Для monolit client и AmneziaVPN</small></span></label>
         <label class="field" id="mp-pr-awg-ip-f" hidden><span class="label">Адрес AmneziaWG</span><select class="select" id="mp-pr-awg-ip"></select></label>
+        <label class="choice"><input type="checkbox" role="switch" class="switch" id="mp-pr-lave"><span><span id="mp-pr-lave-n">Lave</span><small id="mp-pr-lave-h">Свой вид пакетов у каждого человека, только для monolit client</small></span></label>
+        <label class="field" id="mp-pr-lave-ip-f" hidden><span class="label">Адрес Lave</span><select class="select" id="mp-pr-lave-ip"></select></label>
         <p class="mp-note">Выключенный вход пропадёт из подписок, когда приложения их обновят</p>
       </div>
       <form class="mp-section mp-managed mp-form" id="mp-guard" novalidate>
         <span class="t-label">Прямой вход по UDP</span>
-        <label class="choice"><input type="checkbox" role="switch" class="switch" name="on"><span>Только с моих адресов<small id="mp-guard-h">Hysteria2 и AmneziaWG этого сервера закрыты для остальных</small></span></label>
+        <label class="choice"><input type="checkbox" role="switch" class="switch" name="on"><span>Только с моих адресов<small id="mp-guard-h">Входы по UDP этого сервера закрыты для остальных</small></span></label>
         <div id="mp-guard-f">
           <label class="field"><span class="label">Адреса <span class="opt">по одному в строке</span></span><textarea class="textarea" name="list" rows="3" spellcheck="false" autocomplete="off" placeholder="203.0.113.5 дом"></textarea></label>
           <div class="btn-row"><button class="btn btn-ghost btn-sm" type="button" id="mp-guard-mine" hidden><span></span></button></div>

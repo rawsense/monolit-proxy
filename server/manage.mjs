@@ -659,7 +659,7 @@ export const PRESETS = {
 const ownMasq = (m) => m?.type === 'proxy' && /^http:\/\/127\.0\.0\.1:\d+(\/_h3)?$/.test(m.url || '');
 
 // Сколько секунд беда должна продержаться, прежде чем о ней напишут в Telegram
-export const ALERT_AFTER = { xray: 180, node: 300, nodecfg: 300, exit: 600, awg: 600, update: 0, cert: 0 };
+export const ALERT_AFTER = { xray: 180, node: 300, nodecfg: 300, exit: 600, awg: 600, lave: 600, update: 0, cert: 0 };
 // Что сообщить. cur: беда → [что случилось, что написать, когда прошло]. Пишем о беде, которая держится дольше порога,
 // и один раз о том, что она прошла (только если о ней писали)
 export function alertPlan(seen, cur, t, after = ALERT_AFTER) {
