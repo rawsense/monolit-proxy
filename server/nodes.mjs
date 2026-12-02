@@ -457,6 +457,14 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
     path: '/' + n.xhttp_path, tunnel: 'unix:' + XH_SOCK, proxy: true, page: 'http://127.0.0.1:8081' });
   const gateSig = (n, arch) => n.udp === 'basalt' && tls(n) && gateSha(arch) ? sha(gateSha(arch) + gateConf(n)).slice(0, 16) : '-';
 
+  // Lave через ноду только что выбрали: порт, сертификат и запасы форм людей готовим сразу, а не когда нода придёт
+  // за настройками. Иначе каждый шаг ждал её следующего опроса (30 с), и подключение полторы минуты числилось нерабочим
+  async function prepLave() {
+    const ls = linesOn().filter((l) => entry(l) && l.proto === 'lave'); if (!ls.length || !laveReady()) return;
+    for (const id of new Set(ls.map(entry))) { const n = byId(id); if (n && joined(n) && J(n.info, {}).v >= 6) await ensureNodeLave(n) }
+    lave.needStocks(users().filter((u) => forUser(u).some((l) => entry(l) && l.proto === 'lave')));
+  }
+
   // ---------- служба Lave ноды ----------
   // Сборка лежит рядом со сборками ворот. Нода качает её, настройки и запасы форм через основной сервер; подписей две:
   // сборки и настроек с запасами — чтобы из-за нового человека нода не качала сборку заново
@@ -516,7 +524,8 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
       const ip = nodeAddr(b.ip, h.ipOf(req), ownAddrs());
       if (ip && ip !== n.addr) { db.prepare('UPDATE nodes SET addr = ? WHERE id = ?').run(ip, n.id); log(`нода «${n.name}»: адрес сменился на ${ip}`) }
       report(n, b);
-      if (b.v >= 6) await ensureNodeLave(byId(n.id));
+      // запасы форм досчитываются секунды: подождать их здесь быстрее, чем отдать ноде пустое до следующего опроса
+      if (b.v >= 6) { await prepLave(); await lave.settle?.(15000) }
       const cur = byId(n.id), cfg = JSON.stringify(nodeConfig(cur), null, 2), sig = sha(cfg).slice(0, 16), arch = b.arch === 'arm64' ? 'arm64' : 'amd64';
       // агент второй версии получает в первой строке ещё домен (для сертификата) и подпись свежего агента (обновится сам),
       // четвёртой — адрес этого сервера и адрес, на который он переезжает (смена домена): нода перейдёт сама
@@ -586,7 +595,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
     return { priv: privateKey.export({ format: 'jwk' }).d, pub: publicKey.export({ format: 'jwk' }).x, sid: randomBytes(8).toString('hex') };
   }
   async function api(req, res, path, h) {
-    const M = req.method, ok = async (extra = {}, full = true) => { if (full) await h.sync(); return h.json(res, 200, { ...extra, ...h.state() }) };
+    const M = req.method, ok = async (extra = {}, full = true) => { if (full) { await prepLave(); await h.sync() } return h.json(res, 200, { ...extra, ...h.state() }) };
     const bad = (error, code = 400) => h.json(res, code, { error });
     let m;
     if (path === '/api/nodes' && M === 'POST') {

@@ -66,16 +66,24 @@ export function createLave({ db, log, agent, domain, outIp, onReady, makeStock =
   const dropStock = (id) => db.prepare("UPDATE users SET lave_stock = '' WHERE id = ?").run(id);
 
   // Запасы делаются по одному: каждый новый должен знать начала пакетов всех уже выданных
+  // Очередь: все, кому запас нужен, получают его подряд, а не по одному за каждое обращение
   let making = null;
+  const want = new Set();
   function makeMissing(users) {
-    if (making) return;
-    const u = users.find((x) => !stockOf(x)); if (!u) return;
-    const taken = db.prepare("SELECT lave_stock FROM users WHERE lave_stock != ''").all().flatMap((r) => stockStarts(J(r.lave_stock, null)));
-    making = makeStock(randomBytes(16).toString('hex'), taken)
-      .then((s) => { db.prepare('UPDATE users SET lave_stock = ? WHERE id = ?').run(JSON.stringify(s), u.id); log('lave: запас форм готов для', u.name) })
-      .catch((e) => log('lave: запас форм не собран:', e.message))
-      .finally(() => { making = null; onReady?.() });
+    for (const u of users) if (!stockOf(u)) want.add(u.id);
+    if (making || !want.size) return;
+    making = (async () => {
+      for (const id of want) {
+        want.delete(id);
+        const u = db.prepare('SELECT * FROM users WHERE id = ?').get(id); if (!u || stockOf(u)) continue;
+        const taken = db.prepare("SELECT lave_stock FROM users WHERE lave_stock != ''").all().flatMap((r) => stockStarts(J(r.lave_stock, null)));
+        try { const s = await makeStock(randomBytes(16).toString('hex'), taken); db.prepare('UPDATE users SET lave_stock = ? WHERE id = ?').run(JSON.stringify(s), u.id); log('lave: запас форм готов для', u.name) }
+        catch (e) { log('lave: запас форм не собран:', e.message) }
+      }
+    })().finally(() => { making = null; onReady?.() });
   }
+  // дождаться запасов, которые сейчас собираются, но не дольше ms: нода, пришедшая за настройками, получит их сразу
+  const settle = (ms) => { if (!making) return Promise.resolve(); let t; return Promise.race([making, new Promise((r) => { t = setTimeout(r, ms) })]).finally(() => clearTimeout(t)) };
 
   // Папка запасов для службы: файл на человека, лишние убираются. Служба сама замечает изменения
   function writeStocks(users) {
@@ -205,5 +213,5 @@ export function createLave({ db, log, agent, domain, outIp, onReady, makeStock =
 
   const stateForAdmin = () => { const c = conf(); return { on: !!c.on, port: c.port || 0, ip: c.ip || '', state: c.on ? state : 'off', error } };
   if (conf().on) state = 'starting';
-  return { ready, sync, set, moved, outbound, outboundAt, inbound, keys, built, stockOf, needStocks: makeMissing, dropStock, stateForAdmin, conf };
+  return { ready, sync, set, moved, outbound, outboundAt, inbound, keys, built, stockOf, needStocks: makeMissing, settle, dropStock, stateForAdmin, conf };
 }

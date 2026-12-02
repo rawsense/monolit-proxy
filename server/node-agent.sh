@@ -315,6 +315,7 @@ while true; do
   MYIP=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -1)
   CERT=""
   if [ "$DOM" != "-" ]; then cert "$DOM" && { CERT=$DOM; page; }; fi
+  SENT=$LAVE
   BODY="{\"v\":6,\"gate\":$GATE,\"lave\":$LAVE,\"arch\":\"$ARCH\",\"ip\":\"$MYIP\",\"url\":\"$MN_URL\",\"mirror\":$MIRROR,\"h2\":$H2,\"sig\":\"$SIG\",\"xray\":\"$VER\",\"load\":\"$LOAD\",\"active\":\"$ACTIVE\",\"err\":\"$(printf %s "$ERR" | base64 -w0)\",\"cert\":\"$CERT\",\"cert_err\":\"$(printf %s "$CERR" | base64 -w0)\",\"stats\":[$STATS],\"ips\":{$IPS}}"
   USED=""
   if sync_to "$MN_URL"; then USED=$MN_URL
@@ -351,5 +352,6 @@ while true; do
     geo
     selfupdate "${ASIG:-}"
   fi
-  sleep 30
+  # служба Lave только что запустилась или остановилась: основной сервер узнаёт об этом сразу, а не через полминуты
+  if [ "$LAVE" != "$SENT" ]; then sleep 2; else sleep 30; fi
 done
