@@ -53,6 +53,16 @@ export function createLave({ db, log, agent, domain, outIp, onReady, makeStock =
   const xr = (c) => xrayOf({ bin, config: cfgFile, api: `127.0.0.1:${c.api}` });
 
   const stockOf = (u) => J(u.lave_stock, null);
+  // сборка службы на месте (нужна и без Lave на этом сервере: ею выпускается сертификат для ноды)
+  function place() {
+    if (!built()) throw new Error('В этой установке нет сборки Lave: обновите monolit');
+    mkdirSync(dir, { recursive: true });
+    const src = readFileSync(binSrc), fresh = !same(bin, src);
+    if (fresh) { writeFileSync(bin + '.new', src); chmodSync(bin + '.new', 0o755); renameSync(bin + '.new', bin) }
+    return fresh;
+  }
+  // сертификат и его отпечаток: для этого сервера и для службы Lave на ноде
+  async function keys() { place(); const k = await makeCert(bin); return { cert: k.cert, key: k.key, pin: certPin(k.cert) } }
   const dropStock = (id) => db.prepare("UPDATE users SET lave_stock = '' WHERE id = ?").run(id);
 
   // Запасы делаются по одному: каждый новый должен знать начала пакетов всех уже выданных
@@ -98,12 +108,9 @@ export function createLave({ db, log, agent, domain, outIp, onReady, makeStock =
   // Сборка, сертификат и настройки на месте, служба работает. Перезапуск — только когда сменилась сборка или что-то
   // кроме списка людей: людей служба принимает на ходу. Возвращает людей, которых служба уже знает, или null
   async function ensure(c, users) {
-    if (!built()) throw new Error('В этой установке нет сборки Lave: обновите monolit');
-    mkdirSync(dir, { recursive: true });
-    const src = readFileSync(binSrc), newBin = !same(bin, src);
-    if (newBin) { writeFileSync(bin + '.new', src); chmodSync(bin + '.new', 0o755); renameSync(bin + '.new', bin) }
+    const newBin = place();
     const first = !c.pin;
-    if (first) { const k = await makeCert(bin); c = { ...c, cert: k.cert, key: k.key, pin: certPin(k.cert) }; save(c) }
+    if (first) { c = { ...c, ...await keys() }; save(c) }
     const next = config(c, users), old = J(existsSync(cfgFile) ? readFileSync(cfgFile, 'utf8') : '', null);
     const restart = newBin || !old || withoutUsers(old) !== withoutUsers(next) || state !== 'on';
     writeFileSync(cfgFile + '.new', JSON.stringify(next, null, 1), { mode: 0o600 }); renameSync(cfgFile + '.new', cfgFile);
@@ -149,12 +156,22 @@ export function createLave({ db, log, agent, domain, outIp, onReady, makeStock =
   // Выход Xray для клиента monolit: Hysteria2 с маской Lave и запасом форм человека. Сертификат клиент сверяет
   // по отпечатку. Пока запас человека не собран, подключения у него нет
   function outbound(u) {
-    const c = conf(), stock = stockOf(u);
-    if (!c.on || !c.pin || !stock) return null;
-    return { tag: 'proxy', protocol: 'hysteria', settings: { address: host(c), port: c.port, version: 2 },
-      streamSettings: { network: 'hysteria', security: 'tls', tlsSettings: { serverName: NAME, alpn: ['h3'], pinnedPeerCertSha256: c.pin },
-        hysteriaSettings: { version: 2, auth: u.hy2 }, finalmask: { quicParams: { congestion: 'bbr' }, udp: [{ type: 'lave', settings: { stock } }] } } };
+    const c = conf();
+    if (!c.on || !c.pin) return null;
+    return outboundAt(u, { host: host(c), port: c.port, pin: c.pin, auth: u.hy2 });
   }
+  // то же подключение к службе Lave в другом месте (нода): адрес, порт, отпечаток и ключ человека задаёт вызывающий
+  function outboundAt(u, { host, port, pin, auth }) {
+    const stock = stockOf(u);
+    if (!stock || !host || !port || !pin) return null;
+    return { tag: 'proxy', protocol: 'hysteria', settings: { address: host, port, version: 2 },
+      streamSettings: { network: 'hysteria', security: 'tls', tlsSettings: { serverName: NAME, alpn: ['h3'], pinnedPeerCertSha256: pin },
+        hysteriaSettings: { version: 2, auth }, finalmask: { quicParams: { congestion: 'bbr' }, udp: [{ type: 'lave', settings: { stock } }] } } };
+  }
+  // вход службы Lave для чужого конфига (нода): тот же вид, что у этого сервера
+  const inbound = ({ port, cert, key, clients, stocks, extra = {} }) => ({ tag: TAG, listen: '0.0.0.0', port, protocol: 'hysteria', ...extra, settings: { version: 2, clients },
+    streamSettings: { network: 'hysteria', security: 'tls', tlsSettings: { serverName: NAME, alpn: ['h3'], certificates: [{ certificate: cert, key }] },
+      hysteriaSettings: { version: 2 }, finalmask: { quicParams: { congestion: 'bbr' }, udp: [{ type: 'lave', settings: { stocks } }] } } });
 
   async function set({ on, port, ip }) {
     let c = conf();
@@ -188,5 +205,5 @@ export function createLave({ db, log, agent, domain, outIp, onReady, makeStock =
 
   const stateForAdmin = () => { const c = conf(); return { on: !!c.on, port: c.port || 0, ip: c.ip || '', state: c.on ? state : 'off', error } };
   if (conf().on) state = 'starting';
-  return { ready, sync, set, moved, outbound, dropStock, stateForAdmin, conf };
+  return { ready, sync, set, moved, outbound, outboundAt, inbound, keys, built, stockOf, needStocks: makeMissing, dropStock, stateForAdmin, conf };
 }

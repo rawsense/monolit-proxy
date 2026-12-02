@@ -4,7 +4,7 @@
 // Подключение: сервер (out, 0 — этот сервер), мост (via, 0 — без моста), протокол. Человек подключается ко входу —
 // мосту, если он есть, иначе к серверу. Вход на этом сервере — Vision, XHTTP или Hysteria2; вход на ноде — Reality,
 // и XHTTP внутри того же Reality; а если ноде задан домен и она выпустила сертификат — ещё Vision (порт 8443) и Hysteria2.
-import { createHash, generateKeyPairSync, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import { now, token, newUuid, getSetting, userState } from './db.mjs';
@@ -19,6 +19,7 @@ export const LINK = (id) => `mpn-${id}`;                       // клиент �
 export const PROTO = { vision: 'Vision', xhttp: 'XHTTP', hy2: 'Hysteria2', reality: 'Reality', awg: 'AmneziaWG', basalt: 'Basalt', lave: 'Lave' };
 const LOCAL = ['vision', 'xhttp', 'hy2', 'awg', 'basalt', 'lave'];     // basalt — тоже не вход Xray: ворота перед входом XHTTP               // awg — не вход Xray: отдельный сервер AmneziaWG (awg.mjs)
 const NODE_TLS = ['vision', 'hy2', 'basalt'];                           // входы ноды, которым нужен её домен и сертификат
+const LAVE_API = '127.0.0.1:10087';                           // API службы Lave на ноде (у основного Xray ноды — 10085)
 const NODE_443 = ['reality', 'xhttp'];                        // входы ноды на её 443 без домена
 // XHTTP на ноде: Reality отдаёт ему своих клиентов, приславших не Vision, а HTTP/2 (fallbacks). Наружу — только 443
 export const XH_SOCK = '/dev/shm/monolit-xh.sock';
@@ -106,6 +107,8 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
   if (!db.prepare('PRAGMA table_info(nodes)').all().some((c) => c.name === 'ru_direct')) db.exec('ALTER TABLE nodes ADD COLUMN ru_direct INTEGER NOT NULL DEFAULT 0');
   if (!db.prepare('PRAGMA table_info(nodes)').all().some((c) => c.name === 'xhttp_path')) db.exec("ALTER TABLE nodes ADD COLUMN xhttp_path TEXT NOT NULL DEFAULT ''");
   // что слушает UDP 443 ноды: 'hy2' — вход Hysteria2 в Xray, 'basalt' — ворота. Порт один, протокол на нём тоже один
+  // Lave на ноде: порт, сертификат и его отпечаток (JSON); пусто — на этой ноде Lave ещё не понадобился
+  if (!db.prepare('PRAGMA table_info(nodes)').all().some((c) => c.name === 'lave')) db.exec("ALTER TABLE nodes ADD COLUMN lave TEXT NOT NULL DEFAULT ''");
   if (!db.prepare('PRAGMA table_info(nodes)').all().some((c) => c.name === 'udp')) db.exec("ALTER TABLE nodes ADD COLUMN udp TEXT NOT NULL DEFAULT 'hy2'");
   for (const r of db.prepare("SELECT id FROM nodes WHERE xhttp_path = ''").all()) db.prepare('UPDATE nodes SET xhttp_path = ? WHERE id = ?').run(xhPath(), r.id);
   // как подписка называется в приложениях и куда ведёт кнопка «Поддержка»: пусто — имя сервера и общая ссылка
@@ -139,10 +142,15 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
   const entry = (l) => l.via || l.out;
 
   // Работает ли подключение сейчас: вход есть и подключён, следующий сервер тоже
+  // Lave на ноде — отдельная служба, как на этом сервере: домен ей не нужен, идут к ней по адресу ноды.
+  // laveSet — у ноды есть порт и сертификат, службе можно отдавать настройки; работает она или нет, говорит отчёт ноды
+  const nodeLave = (n) => { const k = J(n?.lave, null); return k?.pin && k?.port ? k : null };
+  const laveSet = (l, d = detect()) => { const e = entry(l), en = e && byId(e); return !!en && l.proto === 'lave' && joined(en) && !!nodeLave(en) && !selfAddr(en.addr, ownCached()) && (!l.via || (l.out ? joined(byId(l.out)) : !!d.vision)) };
   function usable(l, d = detect()) {
     const e = entry(l);
     if (!e) return LOCAL.includes(l.proto) && !!d[l.proto];
     const en = byId(e); if (!joined(en)) return false;
+    if (l.proto === 'lave') return laveSet(l, d) && !!J(en.info, {}).lave;
     if (l.proto === 'hy2' && en.udp === 'basalt') return false;
     if (l.proto === 'basalt' && !(en.udp === 'basalt' && J(en.info, {}).gate)) return false;   // ворота должны уже работать
     if (!NODE_443.includes(l.proto) && !(NODE_TLS.includes(l.proto) && tls(en))) return false;
@@ -154,6 +162,14 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
     const e = entry(l);
     if (!e) return 'На этом сервере выключен такой вход';
     if (!joined(byId(e))) return 'Нода ещё не подключилась';
+    if (l.proto === 'lave') {
+      const en = byId(e), i = J(en.info, {});
+      if (!laveReady()) return 'В этой установке нет сборки Lave: обновите сервер до свежего релиза';
+      if (selfAddr(en.addr, ownCached())) return 'Адрес ноды совпал с адресом этого сервера';
+      if (i.xray && !(i.v >= 6)) return 'На ноде старый агент: он обновится сам за минуту';
+      if (!laveSet(l, d)) return l.via ? 'Сервер, на который ведёт мост, недоступен' : `${PROTO.lave} на ноде ещё настраивается`;
+      return `${PROTO.lave} на ноде ещё не запустился`;
+    }
     if (l.proto === 'hy2' && byId(e).udp === 'basalt') return `На UDP 443 этой ноды включён ${PROTO.basalt}`;
     if (l.proto === 'basalt' && byId(e).udp !== 'basalt') return `На UDP 443 этой ноды включён ${PROTO.hy2}`;
     if (l.proto === 'basalt' && tls(byId(e)) && !J(byId(e).info, {}).gate) return gateReady() ? 'Ворота на ноде ещё не запустились' : 'В этой установке нет ворот: обновите сервер до свежего релиза';
@@ -249,6 +265,10 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
       }
       if (!e && l.proto === 'awg') { const ob = opts.awg && awg.outbound(u); if (ob) out.push(renderOne(parsed, 'awg', { user: u, server: srv }, { remark: l.name, ob })); continue }
       // Lave понимает только monolit client; пока запас форм человека не собран, подключения нет
+      if (e && l.proto === 'lave') {
+        const k = nodeLave(n), ob = opts.lave && k && lave.outboundAt(u, { host: n.addr, port: k.port, pin: k.pin, auth: lineUuid(u.hy2, l.id) });
+        if (ob) out.push(renderOne(parsed, 'lave', { user: u, server: srv }, { remark: l.name, ob })); continue;
+      }
       if (!e && l.proto === 'lave') { const ob = opts.lave && lave.outbound(u); if (ob) out.push(renderOne(parsed, 'lave', { user: u, server: srv }, { remark: l.name, ob })); continue }
       const kind = !e ? l.proto : l.proto === 'hy2' ? 'hy2' : 'vision';
       if (!parsed.outbounds[kind]) continue;
@@ -291,9 +311,12 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
   const links = (u, srv) => linkList(u, srv).filter((x) => !x.own).map((x) => x.url);
 
   // ---------- конфиг Xray для ноды ----------
-  function nodeConfig(n) {
-    const srv = server(), d = xray.detect(), t = now(), fp = srv.fp || 'firefox';
-    const lines = linesOn().filter((l) => usable(l, d));
+  const nodeConfig = (n) => nodeParts(n).cfg;
+  // Возвращает конфиг Xray ноды и, если через неё ходят по Lave, настройки её службы Lave с запасами форм людей
+  function nodeParts(n) {
+    const srv = server(), d = detect(), t = now(), fp = srv.fp || 'firefox';
+    const lines = linesOn().filter((l) => usable(l, d) || laveSet(l, d));   // службе Lave настройки нужны раньше, чем она запустится
+    const lv = [], stocks = {}, noStock = [], lk = nodeLave(n);
     const mine = lines.filter((l) => entry(l) === n.id), byKit = new Map();
     for (const l of mine) byKit.set(l.kit_id, (byKit.get(l.kit_id) || []).concat(l));
     const clients = [], vision = [], hy2 = [], xh = [], route = new Map();   // «сервер назначения|ключ выхода» → почты людей, которых туда вести
@@ -302,7 +325,10 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
       if (userState(u, t) !== 'active') continue;
       for (const l of byKit.get(kitOf(u).id) || []) {
         const email = `mp-${u.id}-${l.id}`;
-        if (l.proto === 'hy2') hy2.push({ auth: lineUuid(u.hy2, l.id), email, level: 0 });
+        if (l.proto === 'lave') {
+          const st = lave.stockOf(u); if (!st) { noStock.push(u); continue }   // запас ещё собирается: человек появится на ноде следом
+          lv.push({ auth: lineUuid(u.hy2, l.id), email, level: 0 }); stocks[u.id] = st;
+        } else if (l.proto === 'hy2') hy2.push({ auth: lineUuid(u.hy2, l.id), email, level: 0 });
         else if (l.proto === 'xhttp' || l.proto === 'basalt') xh.push({ id: lineUuid(u.uuid, l.id), email, level: 0 });
         else (l.proto === 'vision' ? vision : clients).push({ id: lineUuid(u.uuid, l.id), flow: 'xtls-rprx-vision', email, level: 0 });
         const e = exits.eff(u, l);
@@ -343,7 +369,16 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
       outbounds.push(b ? { tag, protocol: 'vless', settings: { vnext: [{ address: b.addr, port: 443, users: [{ id: linkUser(n, k).id, encryption: 'none' }] }] }, streamSettings: xhttpStream(sni(b), fp, b, b.xhttp_path) } : toMain(tag, k));
       rules.push({ user: emails, outboundTag: tag });
     }
-    return exits.parts({
+    if (noStock.length) lave.needStocks(noStock);
+    // служба Lave ноды: один вход, а дальше людей ведут те же пути и выходы, что и Xray ноды
+    const laveCfg = !lk || !lv.length ? null : exits.parts({
+      log: { loglevel: 'warning' },
+      api: { tag: 'api', listen: LAVE_API, services: ['HandlerService', 'StatsService'] }, stats: {},
+      policy: { levels: { 0: { statsUserUplink: true, statsUserDownlink: true, statsUserOnline: true } } },
+      inbounds: [lave.inbound({ port: lk.port, cert: lk.cert, key: lk.key, clients: lv, stocks: 'lave-stocks.json', extra: sniff })],
+      outbounds: structuredClone(outbounds.filter((o) => o.tag !== 'agent')), routing: { domainStrategy: 'AsIs', rules: structuredClone(rules.filter((r) => !r.inboundTag)) },
+    }, [...groups.values()]);
+    const cfg = exits.parts({
       log: { loglevel: 'warning' },
       api: { tag: 'api', listen: '127.0.0.1:10085', services: ['HandlerService', 'StatsService'] },
       stats: {},
@@ -368,6 +403,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
             hysteriaSettings: { version: 2, ...(mirror ? { masquerade: { type: 'proxy', url: 'http://127.0.0.1:8081', rewriteHost: false } } : {}) }, finalmask: { quicParams: { congestion: 'bbr' } } } }])])],
       outbounds, routing: { domainStrategy: 'AsIs', rules },
     }, [...groups.values()]);
+    return { cfg, lave: laveCfg && { conf: JSON.stringify(laveCfg, null, 1), stocks: JSON.stringify(stocks) } };
   }
 
   // ---------- отчёт ноды ----------
@@ -387,7 +423,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
     for (const [email, v] of Object.entries(b.ips || {})) { const m = /^mp-(\d+)(?:-\d+)?$/.exec(email); if (m) Object.assign(ips[m[1]] ||= {}, v?.ips || {}) }
     online.set(n.id, { at: t, ips });
     const un = (v) => v ? Buffer.from(String(v), 'base64').toString('utf8').slice(0, 400) : '';
-    db.prepare('UPDATE nodes SET seen_at = ?, info = ? WHERE id = ?').run(t, JSON.stringify({ xray: String(b.xray || '').slice(0, 20), load: String(b.load || '').slice(0, 8), active: b.active === 'active', err: un(b.err), cert: cleanHost(b.cert), cert_err: un(b.cert_err), v: Number(b.v) || 1, mirror: Number(b.mirror) === 1, gate: Number(b.gate) === 1, h2: Number(b.h2) === 1, url: String(b.url || '').slice(0, 200) }), n.id);
+    db.prepare('UPDATE nodes SET seen_at = ?, info = ? WHERE id = ?').run(t, JSON.stringify({ xray: String(b.xray || '').slice(0, 20), load: String(b.load || '').slice(0, 8), active: b.active === 'active', err: un(b.err), cert: cleanHost(b.cert), cert_err: un(b.cert_err), v: Number(b.v) || 1, mirror: Number(b.mirror) === 1, gate: Number(b.gate) === 1, lave: Number(b.lave) === 1, h2: Number(b.h2) === 1, url: String(b.url || '').slice(0, 200) }), n.id);
   }
   // Кто сейчас подключён через ноды: добавляется к тем, кого видит Xray этого сервера
   function onlineMap() {
@@ -421,6 +457,27 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
     path: '/' + n.xhttp_path, tunnel: 'unix:' + XH_SOCK, proxy: true, page: 'http://127.0.0.1:8081' });
   const gateSig = (n, arch) => n.udp === 'basalt' && tls(n) && gateSha(arch) ? sha(gateSha(arch) + gateConf(n)).slice(0, 16) : '-';
 
+  // ---------- служба Lave ноды ----------
+  // Сборка лежит рядом со сборками ворот. Нода качает её, настройки и запасы форм через основной сервер; подписей две:
+  // сборки и настроек с запасами — чтобы из-за нового человека нода не качала сборку заново
+  const laveFile = (arch) => new URL(`monolit-lave-linux-${arch}`, GATE_DIR);
+  const laveShas = new Map();
+  const laveSha = (arch) => {
+    try {
+      const m = statSync(laveFile(arch)).mtimeMs, c = laveShas.get(arch);
+      if (c?.m === m) return c.sha;
+      const s = createHash('sha256').update(readFileSync(laveFile(arch))).digest('hex'); laveShas.set(arch, { m, sha: s }); return s;
+    } catch { return '' }
+  };
+  const laveReady = () => !!laveSha('amd64') || !!laveSha('arm64');
+  const laveSigs = (n, arch) => { const p = laveSha(arch) && nodeParts(n).lave; return p ? `${laveSha(arch).slice(0, 16)} ${sha(p.conf + p.stocks).slice(0, 16)}` : '- -' };
+  // через ноду решили ходить по Lave: ей нужны порт и сертификат. Один раз; сертификат выпускает сборка службы
+  async function ensureNodeLave(n) {
+    if (nodeLave(n) || !linesOn().some((l) => entry(l) === n.id && l.proto === 'lave')) return;
+    try { const k = await lave.keys(); db.prepare('UPDATE nodes SET lave = ? WHERE id = ?').run(JSON.stringify({ port: randomInt(40000, 60000), ...k }), n.id); log(`нода «${n.name}»: ${PROTO.lave} настроен`) }
+    catch (e) { log(`нода «${n.name}»: ${PROTO.lave} не настроен:`, e.message) }
+  }
+
   const command = (tok) => `bash <(curl -fsSL ${base()}/install.sh) --join ${tok}`;
   async function http(req, res, sub, h) {
     const text = (code, body) => h.send(res, code, body, { 'content-type': 'text/plain; charset=utf-8' });
@@ -430,6 +487,14 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
     if (sub === 'page.html' && req.method === 'GET') return h.send(res, 200, PAGE, { 'content-type': 'text/html; charset=utf-8' });
     const gm = /^gate-(amd64|arm64)$/.exec(sub);
     if (gm && req.method === 'GET') { try { return h.send(res, 200, readFileSync(gateFile(gm[1])), { 'content-type': 'application/octet-stream' }) } catch { return text(404, 'not found') } }
+    const lm = /^lave-(amd64|arm64)$/.exec(sub);
+    if (lm && req.method === 'GET') { try { return h.send(res, 200, readFileSync(laveFile(lm[1])), { 'content-type': 'application/octet-stream' }) } catch { return text(404, 'not found') } }
+    if ((sub === 'lave.json' || sub === 'lave-stocks.json') && req.method === 'GET') {   // настройки и запасы — только самой ноде, по её ключу
+      const [id, key] = String(req.headers['x-node-key'] || '').split('.'), n = byId(id);
+      if (!n || !n.key_hash || !key || !same(sha(key), n.key_hash)) return text(403, 'нет такой ноды');
+      const p = nodeParts(n).lave; if (!p) return text(404, 'not found');
+      return h.send(res, 200, sub === 'lave.json' ? p.conf : p.stocks, { 'content-type': 'application/json' });
+    }
     if (sub === 'gate.json' && req.method === 'GET') {   // в настройках путь туннеля — только самой ноде, по её ключу
       const [id, key] = String(req.headers['x-node-key'] || '').split('.'), n = byId(id);
       if (!n || !n.key_hash || !key || !same(sha(key), n.key_hash)) return text(403, 'нет такой ноды');
@@ -451,11 +516,13 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
       const ip = nodeAddr(b.ip, h.ipOf(req), ownAddrs());
       if (ip && ip !== n.addr) { db.prepare('UPDATE nodes SET addr = ? WHERE id = ?').run(ip, n.id); log(`нода «${n.name}»: адрес сменился на ${ip}`) }
       report(n, b);
-      const cur = byId(n.id), cfg = JSON.stringify(nodeConfig(cur), null, 2), sig = sha(cfg).slice(0, 16);
+      if (b.v >= 6) await ensureNodeLave(byId(n.id));
+      const cur = byId(n.id), cfg = JSON.stringify(nodeConfig(cur), null, 2), sig = sha(cfg).slice(0, 16), arch = b.arch === 'arm64' ? 'arm64' : 'amd64';
       // агент второй версии получает в первой строке ещё домен (для сертификата) и подпись свежего агента (обновится сам),
       // четвёртой — адрес этого сервера и адрес, на который он переезжает (смена домена): нода перейдёт сама
-      // пятой — ещё подпись ворот («-» — ворота не нужны)
-      const head = b.v >= 5 ? `${sig} ${cur.domain || '-'} ${sha(script('./node-agent.sh')).slice(0, 16)} ${base()} ${nextBase() || '-'} ${gateSig(cur, b.arch === 'arm64' ? 'arm64' : 'amd64')}`
+      // пятой — ещё подпись ворот («-» — ворота не нужны), шестой — подписи службы Lave: сборки и настроек («- -» — не нужна)
+      const head = b.v >= 6 ? `${sig} ${cur.domain || '-'} ${sha(script('./node-agent.sh')).slice(0, 16)} ${base()} ${nextBase() || '-'} ${gateSig(cur, arch)} ${laveSigs(cur, arch)}`
+        : b.v >= 5 ? `${sig} ${cur.domain || '-'} ${sha(script('./node-agent.sh')).slice(0, 16)} ${base()} ${nextBase() || '-'} ${gateSig(cur, b.arch === 'arm64' ? 'arm64' : 'amd64')}`
         : b.v >= 4 ? `${sig} ${cur.domain || '-'} ${sha(script('./node-agent.sh')).slice(0, 16)} ${base()} ${nextBase() || '-'}`
         : b.v >= 2 ? `${sig} ${cur.domain || '-'} ${sha(script('./node-agent.sh')).slice(0, 16)}` : sig;
       return text(200, sig === b.sig ? head : `${head}\n${cfg}`);
@@ -473,9 +540,10 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
         // порты входов — для списка протоколов в админке: какой протокол на каком порту, помнить не нужно
         ports: { vision: ['TCP', d.vision?.port || 443], xhttp: ['TCP', 443], hy2: ['UDP', d.hy2?.port || 443], awg: ['UDP', d.awg?.port || 0], lave: ['UDP', d.lave?.port || 0], basalt: ['UDP', d.basalt?.port || 443] } },
       node_ports: { reality: ['TCP', 443], xhttp: ['TCP', 443], vision: ['TCP', VISION_PORT], hy2: ['UDP', 443], basalt: ['UDP', 443] },
+      lave_ready: laveReady(),
       proto_names: PROTO,   // названия протоколов для интерфейса — отсюда, чтобы менять в одном месте
       nodes: all().map((n) => { const i = J(n.info, {}), on = online.get(n.id);
-        return { id: n.id, name: n.name, addr: n.addr, mask: n.mask, domain: n.domain, ru_direct: !!n.ru_direct, udp: n.udp === 'basalt' ? 'basalt' : 'hy2', gate: !!i.gate, tls: tls(n), cert_err: n.domain && !tls(n) ? i.cert_err || '' : '', old_agent: joined(n) && !!n.seen_at && !!i.xray && !(i.v >= 2), joined: joined(n), waiting: !!n.join_hash, seen: n.seen_at, up: joined(n) && t - n.seen_at < SEEN, xray: i.xray || '', load: i.load || '', xray_ok: i.active !== false, err: i.err || '',
+        return { id: n.id, name: n.name, addr: n.addr, mask: n.mask, domain: n.domain, ru_direct: !!n.ru_direct, udp: n.udp === 'basalt' ? 'basalt' : 'hy2', gate: !!i.gate, lave: !!i.lave, lave_port: nodeLave(n)?.port || 0, tls: tls(n), cert_err: n.domain && !tls(n) ? i.cert_err || '' : '', old_agent: joined(n) && !!n.seen_at && !!i.xray && !(i.v >= 2), joined: joined(n), waiting: !!n.join_hash, seen: n.seen_at, up: joined(n) && t - n.seen_at < SEEN, xray: i.xray || '', load: i.load || '', xray_ok: i.active !== false, err: i.err || '',
           online: on && t - on.at < SEEN ? Object.keys(on.ips).length : 0, day: dayBytes(n.id) } }),
       gate_ready: gateReady(),
       sub_hosts: subHosts(),
@@ -505,11 +573,11 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
     if (via && !byId(via)) return { error: 'Нет такой ноды для моста' };
     if (via && via === out) return { error: 'Мост и сервер должны быть разными' };
     const e = via || out, want = b.proto ?? old?.proto;
-    const proto = e ? (NODE_TLS.includes(want) && byId(e).domain ? want : want === 'xhttp' ? 'xhttp' : 'reality') : LOCAL.includes(want) ? want : 'vision';
+    const proto = e ? (want === 'lave' ? 'lave' : NODE_TLS.includes(want) && byId(e).domain ? want : want === 'xhttp' ? 'xhttp' : 'reality') : LOCAL.includes(want) ? want : 'vision';
     const nm = (id) => id ? byId(id).name : server().name;
     const name = cleanName(b.name ?? old?.name, 40) || (via ? `${nm(out)} через «${nm(via)}»` : e ? nm(out) : `${nm(0)} ${PROTO[proto]}`);
     const x = exits.pick(b, old); if (x.error) return x;
-    return { out, via, proto, name, ...x, exit_id: WG(proto) ? 0 : x.exit_id };
+    return { out, via, proto, name, ...x, exit_id: WG(proto) && !e ? 0 : x.exit_id };   // на ноде Lave ведёт людей теми же путями, что её Xray: выход задать можно
   }
   function newKeys() {
     const { publicKey, privateKey } = generateKeyPairSync('x25519');

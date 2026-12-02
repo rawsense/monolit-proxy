@@ -198,9 +198,7 @@ if ! command -v docker >/dev/null; then info "Ставлю Docker"; curl -fsSL h
 GV=$(cat "$SRC/VERSION" 2>/dev/null || true)
 if [[ "$GV" =~ ^[0-9]+.[0-9]+.[0-9]+$ ]]; then
   mkdir -p "$SRC/gate-bin"
-  case "$(uname -m)" in aarch64) GH=arm64 ;; *) GH=amd64 ;; esac
   for GA in amd64 arm64; do for GN in gate lave; do
-    [ "$GN" = lave ] && [ "$GA" != "$GH" ] && continue   # ворота нужны и нодам другой архитектуры, служба Lave — только этому серверу
     GF="$SRC/gate-bin/monolit-$GN-linux-$GA"
     if [ ! -s "$GF" ] || [ "$(cat "$SRC/gate-bin/.version" 2>/dev/null || true)" != "$GV" ]; then
       if curl -fsSL -m 300 "https://github.com/${MP_REPO:-rawsense/monolit-proxy}/releases/download/v$GV/monolit-$GN-linux-$GA" -o "$GF.new" 2>>"$LOG" && head -c 4 "$GF.new" | grep -q ELF; then mv "$GF.new" "$GF"; else rm -f "$GF.new"; fi

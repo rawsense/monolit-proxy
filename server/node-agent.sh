@@ -185,6 +185,80 @@ EOF
 }
 [ "$(systemctl is-active monolit-node-gate 2>/dev/null)" = active ] && GATE=1
 
+# Служба Lave: свой вид пакетов у каждого человека. Это отдельный экземпляр Xray (сборка monolit) с одним входом;
+# дальше людей ведут те же пути, что и Xray ноды. Основной сервер называет две подписи: сборки и настроек с запасами
+# форм («- -» — служба не нужна). Сборку, настройки и запасы нода качает через него же
+LAVE=0
+LDIR=$LIB/lave
+LUNIT=/etc/systemd/system/monolit-node-lave.service
+LAPI=127.0.0.1:10087
+fwudp() { # fwudp allow|delete ПОРТ
+  if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
+    if [ "$1" = allow ]; then ufw allow "$2/udp" >/dev/null 2>&1; else ufw delete allow "$2/udp" >/dev/null 2>&1; fi
+  elif command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
+    if [ "$1" = allow ]; then firewall-cmd --permanent --add-port="$2/udp" >/dev/null 2>&1; else firewall-cmd --permanent --remove-port="$2/udp" >/dev/null 2>&1; fi
+    firewall-cmd --reload >/dev/null 2>&1
+  fi
+}
+lave_off() {
+  local was
+  LAVE=0
+  [ -f "$LUNIT" ] || return 0
+  if [ "$(systemctl is-enabled monolit-node-lave 2>/dev/null)" = enabled ] || [ "$(systemctl is-active monolit-node-lave 2>/dev/null)" = active ]; then
+    systemctl disable --now monolit-node-lave >/dev/null 2>&1
+  fi
+  was=$(cat "$DIR/lave.port" 2>/dev/null)
+  case "$was" in ''|*[!0-9]*) ;; *) fwudp delete "$was"; rm -f "$DIR/lave.port" ;; esac
+  rm -f "$DIR/lave.sig"
+}
+lave_on() {
+  local bin=$1 want=$2 p was t="$DIR/lavetest"
+  mkdir -p "$LDIR"
+  if [ "$bin" != "$(cat "$DIR/lave.bin" 2>/dev/null)" ] || [ ! -x "$LDIR/monolit-lave" ]; then
+    mcurl -fsS -m 600 "$MN_URL/lave-$ARCH" -o "$DIR/lave.new" || return 0
+    head -c 4 "$DIR/lave.new" | grep -q ELF && [ "$(sha256sum "$DIR/lave.new" | cut -c1-16)" = "$bin" ] || { rm -f "$DIR/lave.new"; return 0; }
+    install -m 755 "$DIR/lave.new" "$LDIR/monolit-lave" || return 0
+    rm -f "$DIR/lave.new" "$DIR/lave.sig"; echo "$bin" > "$DIR/lave.bin"
+  fi
+  if [ "$want" != "$(cat "$DIR/lave.sig" 2>/dev/null)" ]; then
+    mkdir -p "$t"
+    mcurl -fsS -m 30 -H "x-node-key: $MN_KEY" "$MN_URL/lave.json" -o "$t/lave.json" || return 0
+    mcurl -fsS -m 60 -H "x-node-key: $MN_KEY" "$MN_URL/lave-stocks.json" -o "$t/lave-stocks.json" || return 0
+    # новые настройки сначала проверяет сама служба; не прошли — работает прежняя, ошибка остаётся в файле на ноде
+    if ! (cd "$t" && XRAY_LOCATION_ASSET="$GEO" "$LDIR/monolit-lave" run -test -c lave.json) >"$DIR/lave.err" 2>&1; then return 0; fi
+    install -m 600 "$t/lave.json" "$LDIR/lave.json" && install -m 600 "$t/lave-stocks.json" "$LDIR/lave-stocks.json" || return 0
+    rm -rf "$t"
+    if [ ! -f "$LUNIT" ]; then
+      cat > "$LUNIT" <<EOF
+[Unit]
+Description=monolit node Lave
+After=network-online.target
+[Service]
+WorkingDirectory=$LDIR
+Environment=XRAY_LOCATION_ASSET=$GEO
+ExecStart=$LDIR/monolit-lave run -c $LDIR/lave.json
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+[Install]
+WantedBy=multi-user.target
+EOF
+      systemctl daemon-reload
+    fi
+    p=$(grep -o '"port": *[0-9]*' "$LDIR/lave.json" | head -1 | grep -o '[0-9]*$')
+    was=$(cat "$DIR/lave.port" 2>/dev/null)
+    if [ -n "$p" ] && [ "$p" != "$was" ]; then
+      case "$was" in ''|*[!0-9]*) ;; *) fwudp delete "$was" ;; esac
+      fwudp allow "$p"; echo "$p" > "$DIR/lave.port"
+    fi
+    systemctl enable monolit-node-lave >/dev/null 2>&1; systemctl restart monolit-node-lave >/dev/null 2>&1
+    echo "$want" > "$DIR/lave.sig"
+    sleep 1
+  fi
+  [ "$(systemctl is-active monolit-node-lave 2>/dev/null)" = active ] && LAVE=1 || LAVE=0
+}
+[ "$(systemctl is-active monolit-node-lave 2>/dev/null)" = active ] && LAVE=1
+
 # Новая версия агента приходит с основного сервера: проверяем синтаксис и перезапускаемся
 selfupdate() {
   local want=$1 have
@@ -215,6 +289,10 @@ while true; do
   # трафик копится в файле, пока основной сервер его не принял: связь пропала — ничего не теряется
   S=$(timeout 10 "$X" api statsquery --server=$API -pattern 'user>>>mp-' -reset 2>/dev/null | tr -d '\n')
   case "$S" in \{*\}) [ "$S" != "{}" ] && echo "$S" >> "$DIR/spool" ;; esac
+  if [ "$LAVE" = 1 ]; then   # трафик людей, пришедших по Lave: у службы свой счёт
+    S=$(timeout 10 "$LDIR/monolit-lave" api statsquery --server=$LAPI -pattern 'user>>>mp-' -reset 2>/dev/null | tr -d '\n')
+    case "$S" in \{*\}) [ "$S" != "{}" ] && echo "$S" >> "$DIR/spool" ;; esac
+  fi
   [ -f "$DIR/spool" ] && tail -n 500 "$DIR/spool" > "$DIR/spool.tmp" && mv "$DIR/spool.tmp" "$DIR/spool"
   STATS=$(paste -sd, "$DIR/spool" 2>/dev/null)
   IPS=""
@@ -222,6 +300,12 @@ while true; do
     r=$(timeout 10 "$X" api statsonlineiplist --server=$API -email "$n" 2>/dev/null | tr -d '\n')
     case "$r" in \{*\}) IPS="$IPS${IPS:+,}\"$n\":$r" ;; esac
   done
+  if [ "$LAVE" = 1 ]; then
+    for n in $(timeout 10 "$LDIR/monolit-lave" api statsgetallonlineusers --server=$LAPI 2>/dev/null | grep -o 'mp-[0-9][0-9-]*' | sort -u); do
+      r=$(timeout 10 "$LDIR/monolit-lave" api statsonlineiplist --server=$LAPI -email "$n" 2>/dev/null | tr -d '\n')
+      case "$r" in \{*\}) IPS="$IPS${IPS:+,}\"$n\":$r" ;; esac
+    done
+  fi
   VER=$("$X" version 2>/dev/null | head -1 | awk '{print $2}')
   LOAD=$(cut -d' ' -f1 /proc/loadavg)
   ACTIVE=$(systemctl is-active xray 2>/dev/null)
@@ -231,15 +315,18 @@ while true; do
   MYIP=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -1)
   CERT=""
   if [ "$DOM" != "-" ]; then cert "$DOM" && { CERT=$DOM; page; }; fi
-  BODY="{\"v\":5,\"gate\":$GATE,\"arch\":\"$ARCH\",\"ip\":\"$MYIP\",\"url\":\"$MN_URL\",\"mirror\":$MIRROR,\"h2\":$H2,\"sig\":\"$SIG\",\"xray\":\"$VER\",\"load\":\"$LOAD\",\"active\":\"$ACTIVE\",\"err\":\"$(printf %s "$ERR" | base64 -w0)\",\"cert\":\"$CERT\",\"cert_err\":\"$(printf %s "$CERR" | base64 -w0)\",\"stats\":[$STATS],\"ips\":{$IPS}}"
+  BODY="{\"v\":6,\"gate\":$GATE,\"lave\":$LAVE,\"arch\":\"$ARCH\",\"ip\":\"$MYIP\",\"url\":\"$MN_URL\",\"mirror\":$MIRROR,\"h2\":$H2,\"sig\":\"$SIG\",\"xray\":\"$VER\",\"load\":\"$LOAD\",\"active\":\"$ACTIVE\",\"err\":\"$(printf %s "$ERR" | base64 -w0)\",\"cert\":\"$CERT\",\"cert_err\":\"$(printf %s "$CERR" | base64 -w0)\",\"stats\":[$STATS],\"ips\":{$IPS}}"
   USED=""
   if sync_to "$MN_URL"; then USED=$MN_URL
   elif [ -n "$ALT" ] && okurl "$ALT" && sync_to "$ALT"; then USED=$ALT; fi
   if [ -n "$USED" ]; then
     : > "$DIR/spool"
-    read -r NEW NDOM ASIG CUR NEXT GSIG _ < <(head -n 1 "$DIR/resp" | tr -d '\r')
+    read -r NEW NDOM ASIG CUR NEXT GSIG LBIN LSIG _ < <(head -n 1 "$DIR/resp" | tr -d '\r')
     case "${GSIG:--}" in *[!a-f0-9]*|"") GSIG=- ;; esac
+    case "${LBIN:--}" in *[!a-f0-9]*|"") LBIN=- ;; esac
+    case "${LSIG:--}" in *[!a-f0-9]*|"") LSIG=- ;; esac
     [ "$GSIG" = "-" ] && gate_off
+    { [ "$LBIN" = "-" ] || [ "$LSIG" = "-" ]; } && lave_off
     # прежний адрес не ответил, запасной ответил: основной сервер переехал
     [ "$USED" != "$MN_URL" ] && set_url "$USED"
     # сервер называет себя иначе, чем мы к нему ходим (домен сменили, прежний оставили запасным): перейти, если новый отвечает
@@ -260,6 +347,7 @@ while true; do
       fi
     fi
     [ "$GSIG" != "-" ] && gate_on "$GSIG"
+    [ "$LBIN" != "-" ] && [ "$LSIG" != "-" ] && lave_on "$LBIN" "$LSIG"
     geo
     selfupdate "${ASIG:-}"
   fi

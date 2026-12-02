@@ -37,7 +37,7 @@
   async function demoCall(method, path, b = {}) {
     await new Promise((r) => setTimeout(r, 300))
     const s = S(), kit = (id) => s.kits.find((k) => k.id === Number(id)), nm = (id) => id ? s.nodes.find((n) => n.id === id).name : s.settings.server_name
-    const line = (l, old = {}) => { const out = Number(l.out ?? old.out) || 0, via = Number(l.via ?? old.via) || 0, e = via || out, proto = e ? (['vision', 'hy2', 'basalt'].includes(l.proto ?? old.proto) && s.nodes.find((n) => n.id === e)?.domain ? (l.proto ?? old.proto) : (l.proto ?? old.proto) === 'xhttp' ? 'xhttp' : 'reality') : (l.proto in PROTO && l.proto !== 'reality' ? l.proto : old.proto && old.proto !== 'reality' ? old.proto : 'vision')
+    const line = (l, old = {}) => { const out = Number(l.out ?? old.out) || 0, via = Number(l.via ?? old.via) || 0, e = via || out, proto = e ? ((l.proto ?? old.proto) === 'lave' ? 'lave' : ['vision', 'hy2', 'basalt'].includes(l.proto ?? old.proto) && s.nodes.find((n) => n.id === e)?.domain ? (l.proto ?? old.proto) : (l.proto ?? old.proto) === 'xhttp' ? 'xhttp' : 'reality') : (l.proto in PROTO && l.proto !== 'reality' ? l.proto : old.proto && old.proto !== 'reality' ? old.proto : 'vision')
       return { ...old, out, via, proto, on: l.on ?? old.on ?? true, problem: '', name: String(l.name ?? old.name ?? '').trim() || (via ? `${nm(out)} через «${nm(via)}»` : e ? nm(out) : `${nm(0)} ${PROTO[proto]}`) } }
     let m, extra = {}
     if (path === 'api/nodes' && method === 'POST') {
@@ -195,7 +195,7 @@
   // основной вход сервера переключён на Reality: подключение Vision этого сервера на деле Reality
   const label = (l) => !l.via && !l.out && l.proto === 'vision' && S().main?.reality ? PROTO.reality : PROTO[l.proto] || l.proto
   // порт входа — справа в каждой строке раскрытого списка протоколов (data-meta). e — нода, на которую приходит человек (0 — этот сервер)
-  const portOf = (p, e) => { const [t, n] = (e ? S().node_ports : S().main?.ports)?.[p] || []; return n ? `${t} ${n}` : '' }
+  const portOf = (p, e) => { const [t, n] = (e && p === 'lave' ? ['UDP', node(e)?.lave_port] : (e ? S().node_ports : S().main?.ports)?.[p]) || []; return n ? `${t} ${n}` : '' }
   const chain = (l) => `<span class="mp-chain"><span class="mp-hops">${l.via ? esc(nodeName(l.via)) + icon('arrow-right') + esc(nodeName(l.out)) : esc(nodeName(l.out))}</span><span class="badge badge-mono">${label(l)}</span>${l.problem ? `<span class="badge badge-warning" data-tip="${esc(l.problem)}">не работает</span>` : ''}</span>`
   const lineRow = (l) => `<div class="alist-row mp-line${l.on ? '' : ' is-off'}" data-id="${l.id}">
       <button type="button" class="icon-btn icon-btn-sm mp-grip" aria-label="Переместить «${esc(l.name)}»">${icon('grip-vertical')}</button>
@@ -269,7 +269,7 @@
   let lineId = 0
   const lForm = $('ln-form'), lineOf = (id) => kit().lines.find((l) => l.id === Number(id))
   function fillProto(keep) {
-    const e = Number(lForm.via.value) || Number(lForm.out.value), list = e ? ['reality', 'xhttp', ...(node(e)?.domain ? ['vision', node(e).udp === 'basalt' ? 'basalt' : 'hy2'] : [])] : S().main.protos
+    const e = Number(lForm.via.value) || Number(lForm.out.value), list = e ? ['reality', 'xhttp', ...(node(e)?.domain ? ['vision', node(e).udp === 'basalt' ? 'basalt' : 'hy2'] : []), ...(S().lave_ready ? ['lave'] : [])] : S().main.protos
     setSelect(lForm.proto, list.map((p) => `<option value="${p}" data-meta="${portOf(p, e)}">${label({ proto: p, out: e, via: 0 })}</option>`).join(''), list.includes(keep) ? keep : list[0])
   }
   function fillVia(keep) {
@@ -278,7 +278,7 @@
   }
   let filling = false, lineExit = [0, 'direct']
   // AmneziaWG идёт мимо Xray: выход ему не задать
-  const fillExit = () => window.mpExits?.fill(lForm.exit, lForm.exit_fail, lineExit[0], lineExit[1], 'Как у человека', lForm.proto.value === 'awg' ? 'Нельзя для AmneziaWG' : lForm.proto.value === 'lave' ? 'Нельзя для Lave' : '')
+  const fillExit = () => window.mpExits?.fill(lForm.exit, lForm.exit_fail, lineExit[0], lineExit[1], 'Как у человека', lForm.proto.value === 'awg' ? 'Нельзя для AmneziaWG' : lForm.proto.value === 'lave' && !(Number(lForm.via.value) || Number(lForm.out.value)) ? 'Нельзя для Lave на этом сервере' : '')
   lForm.proto.addEventListener('change', () => { if (lForm.exit.options.length && !lForm.exit.disabled) lineExit = [Number(lForm.exit.value) || 0, lForm.exit_fail.value]; fillExit() })
   function openLine(l) {
     lineId = l ? l.id : 0; filling = true
