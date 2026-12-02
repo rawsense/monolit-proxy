@@ -168,7 +168,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
       if (selfAddr(en.addr, ownCached())) return 'Адрес ноды совпал с адресом этого сервера';
       if (i.xray && !(i.v >= 6)) return 'На ноде старый агент: он обновится сам за минуту';
       if (!laveSet(l, d)) return l.via ? 'Сервер, на который ведёт мост, недоступен' : `${PROTO.lave} на ноде ещё настраивается`;
-      return `${PROTO.lave} на ноде ещё не запустился`;
+      return `${PROTO.lave} на ноде запускается, это до минуты`;
     }
     if (l.proto === 'hy2' && byId(e).udp === 'basalt') return `На UDP 443 этой ноды включён ${PROTO.basalt}`;
     if (l.proto === 'basalt' && byId(e).udp !== 'basalt') return `На UDP 443 этой ноды включён ${PROTO.hy2}`;
@@ -548,7 +548,9 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
       gate_ready: gateReady(),
       sub_hosts: subHosts(),
       kits: kits().map((k) => ({ id: k.id, name: k.name, title: k.title, support_url: k.support_url, sub_via: k.sub_via || '', sub_host: subHost(k), is_default: k.id === def.id, users: count.filter((c) => c.kit_id === k.id || (k.id === def.id && !kits().some((x) => x.id === c.kit_id))).reduce((s, c) => s + c.n, 0),
-        lines: linesOf(k.id).map((l) => ({ id: l.id, name: l.name, out: l.out, via: l.via, proto: l.proto, on: !!l.enabled, exit: l.exit_id, exit_fail: l.exit_fail, problem: whyNot(l, d) })) })),
+        lines: linesOf(k.id).map((l) => ({ id: l.id, name: l.name, out: l.out, via: l.via, proto: l.proto, on: !!l.enabled, exit: l.exit_id, exit_fail: l.exit_fail, problem: whyNot(l, d),
+          // служба Lave на ноде поднимается (нода качает сборку и отчитается за минуту): это не поломка
+          starting: l.proto === 'lave' && !!entry(l) && !usable(l, d) && laveSet(l, d) && laveReady() && J(byId(entry(l)).info, {}).v >= 6 })) })),
       online: o,
     };
   }

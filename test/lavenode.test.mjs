@@ -115,7 +115,8 @@ test('подписка: пока служба на ноде не запусти�
   const parsed = tpl;
   const hy = (list) => list.filter((c) => c.outbounds.some((o) => o.protocol === 'hysteria'));
   assert.equal(hy(s.nodes.render(parsed, u, srv, { lave: true })).length, 0);
-  assert.match(s.nodes.state().kits[0].lines.find((x) => x.id === l).problem, /ещё не запустился/);
+  const st0 = s.nodes.state().kits[0].lines.find((x) => x.id === l);
+  assert.match(st0.problem, /запускается/); assert.equal(st0.starting, true, 'нода с новым агентом поднимает службу: это не поломка');
   await s.sync({ v: 6, arch: 'amd64', sig: '-', lave: 1, xray: '26.11.9' });
   const out = hy(s.nodes.render(parsed, s.users()[0], srv, { lave: true }));
   assert.equal(out.length, 1);

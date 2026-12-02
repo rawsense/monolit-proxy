@@ -6038,7 +6038,7 @@ var qrcode = function() {
   const label = (l) => !l.via && !l.out && l.proto === 'vision' && S().main?.reality ? PROTO.reality : PROTO[l.proto] || l.proto
   // порт входа — справа в каждой строке раскрытого списка протоколов (data-meta). e — нода, на которую приходит человек (0 — этот сервер)
   const portOf = (p, e) => { const [t, n] = (e && p === 'lave' ? ['UDP', node(e)?.lave_port] : (e ? S().node_ports : S().main?.ports)?.[p]) || []; return n ? `${t} ${n}` : '' }
-  const chain = (l) => `<span class="mp-chain"><span class="mp-hops">${l.via ? esc(nodeName(l.via)) + icon('arrow-right') + esc(nodeName(l.out)) : esc(nodeName(l.out))}</span><span class="badge badge-mono">${label(l)}</span>${l.problem ? `<span class="badge badge-warning" data-tip="${esc(l.problem)}">не работает</span>` : ''}</span>`
+  const chain = (l) => `<span class="mp-chain"><span class="mp-hops">${l.via ? esc(nodeName(l.via)) + icon('arrow-right') + esc(nodeName(l.out)) : esc(nodeName(l.out))}</span><span class="badge badge-mono">${label(l)}</span>${l.problem ? `<span class="badge badge-warning" data-tip="${esc(l.problem)}">${l.starting ? 'запускается' : 'не работает'}</span>` : ''}</span>`
   const lineRow = (l) => `<div class="alist-row mp-line${l.on ? '' : ' is-off'}" data-id="${l.id}">
       <button type="button" class="icon-btn icon-btn-sm mp-grip" aria-label="Переместить «${esc(l.name)}»">${icon('grip-vertical')}</button>
       <button type="button" class="mp-line-open"><b>${named(l.name)}</b>${chain(l)}</button>
