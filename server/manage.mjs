@@ -254,7 +254,9 @@ export function createManager({ db, xray, queue, activeUsers, log, onRestart }) 
 
   // Применить: проверить, заменить, перезапустить, при сбое вернуть. mutate меняет состояние; history=false — без записи в историю.
   // Промис отвечает сразу после проверки (или ошибки); перезапуск идёт дальше в очереди
-  function apply(note, mutate, { body: forcedBody, history = true } = {}) {
+  // pre() зовётся прямо перед перезапуском Xray, post(ok) — когда известно, встал ли он с новым конфигом (false — после отката).
+  // post может вернуть { error }: задача тогда кончается ошибкой, хотя сам Xray работает
+  function apply(note, mutate, { body: forcedBody, history = true, pre, post } = {}) {
     return new Promise((answer) => queue(async () => {
       // Любая ошибка до перезапуска (диск полон, конфиг не читается, база занята) — ответ с ошибкой и прежнее состояние.
       // Без этого запрос висел бы вечно, а на старте админка не доходила до своих таймеров (та же форма, что 26.11.2026)
@@ -276,19 +278,23 @@ export function createManager({ db, xray, queue, activeUsers, log, onRestart }) 
         id = startJob(note);
         answer({ ok: true, pending: true, job: id });
         await sleep(400);   // ответ успевает уйти до перезапуска
+        if (pre) await pre();
         const r = await agent('xray-restart', 90000);
         if (r.code !== 0) {
           writeFileSync(CFG, prevBody); restore(before);
           await agent('xray-restart', 90000);
+          if (post) await post(false);
           if (history) db.prepare('DELETE FROM config_history WHERE id = (SELECT MAX(id) FROM config_history)').run();
           const j = await agent('journal 15');
           return endJob(id, { ok: false, error: 'Xray не запустился с новым конфигом, вернули как было', log: j.out.split('\n').slice(-6).join('\n') });
         }
         log('конфиг Xray:', note);
-        endJob(id, { ok: true });
+        const after = post ? await post(true) : null;
+        endJob(id, after?.error ? { ok: false, error: after.error } : { ok: true });
       } catch (e) {
         log('конфиг Xray не применился:', note, '—', e.message);
         try { if (swapped && prevBody) writeFileSync(CFG, prevBody); if (before) restore(before) } catch {}
+        if (id && post) { try { await post(false) } catch {} }
         if (id) endJob(id, { ok: false, error: e.message }); else answer({ ok: false, error: 'Не получилось применить: ' + e.message });
       }
     }));
@@ -417,8 +423,22 @@ export function createManager({ db, xray, queue, activeUsers, log, onRestart }) 
   // для подписок, защиты порта и объявления HTTP/3: работает ли Basalt и на каком порту
   const basalt = () => { const s = snapshot(); return s.proto.basalt && gate.can(s) ? { port: Number(s.stash.hy2.port) || 443 } : null };
 
+  // Запросы на переключение идут строго по одному, и следующий ждёт, пока предыдущий дойдёт до конца (перезапуск Xray,
+  // ворота). Раньше второй запрос считался от состояния до первого: включили Basalt и тут же Hysteria2 — ворота
+  // оставались на UDP 443, Xray с Hysteria2 не вставал, откат упирался в лимит перезапусков, и Xray лежал (02.12.2026)
+  let protoChain = Promise.resolve();
   const proto = {
-    async set(b) {
+    set(b) {
+      const run = protoChain.then(() => proto.setOne(b));
+      protoChain = run.then((x) => x.settled, () => {}).catch(() => {});
+      return run.then((x) => x.r);
+    },
+    async setOne(b) {
+      const fail = (r) => ({ r, settled: null });
+      const r0 = await proto.plan(b);
+      return r0.settled !== undefined ? r0 : fail(r0);
+    },
+    async plan(b) {
       const s = snapshot(), p = { ...s.proto }, so = { ...s.socks };
       for (const k of ['hy2', 'xhttp']) if (b[k] !== undefined) { if (b[k] && !s.stash[k]) return { ok: false, error: `Входа ${k === 'hy2' ? 'Hysteria2' : 'XHTTP'} на этом сервере не было: включите его переустановкой` }; p[k] = !!b[k] }
       // Basalt и Hysteria2 делят UDP 443: включается один — выключается другой. Basalt ходит через вход XHTTP
@@ -431,7 +451,6 @@ export function createManager({ db, xray, queue, activeUsers, log, onRestart }) 
         } else p.basalt = false;
       }
       if (p.basalt && !p.xhttp) return { ok: false, error: 'Basalt ходит через вход XHTTP: сначала выключите Basalt' };
-      if (s.proto.basalt && !p.basalt) await gate.stop();   // до смены конфига: иначе Hysteria2 не займёт порт
       if (b.socks) {
         const port = Math.round(Number(b.socks.port ?? so.port));
         if (!(port >= 1 && port <= 65535) || [443, 80, 10085, PROBE_PORT].includes(port)) return { ok: false, error: 'Порт SOCKS: от 1 до 65535, кроме 80, 443 и служебных' };
@@ -456,15 +475,23 @@ export function createManager({ db, xray, queue, activeUsers, log, onRestart }) 
       }
       const reality = b.reality !== undefined ? !!b.reality : s.reality;
       const turned = reality !== s.reality;
+      // Ворота и Xray делят UDP 443, поэтому ворота двигаются в шаге с перезапуском: гасятся прямо перед ним, если порт
+      // нужен Hysteria2; запускаются, когда Xray уже встал без Hysteria2; при откате возвращаются, если работали
+      let settle; const settled = new Promise((ok) => { settle = ok });
+      const gateStep = async (ok) => {
+        try {
+          if (ok && p.basalt) { const g = await gate.start(snapshot()); if (!g.ok) return { error: g.error } }
+          if (!ok && s.proto.basalt) await gate.start(s);
+        } finally { settle() }
+      };
       const r = await apply(turned ? (reality ? 'Основной вход: Reality' : 'Основной вход: Vision') : 'Протоколы', () => {
         put('proto', p); put('socks', so); put('stash', stash); setSetting(db, 'reality_on', reality ? '1' : '0');
         // переход: неделю Reality принимает и старые ключи Vision. Закончится раньше, когда все обновят подписку
         if (turned) { setSetting(db, 'reality_soft_until', reality ? String(now() + SOFT_DAYS * 86400) : '0'); setSetting(db, 'reality_since', reality ? String(now()) : '0') }
-      });
+      }, { pre: async () => { if (s.proto.basalt && !p.basalt) await gate.stop() }, post: gateStep });
       if (!r.ok && turned) { setSetting(db, 'reality_soft_until', '0') }
-      // ворота — после Xray: порт к этому времени свободен. Конфиг не применился — вернуть, как было
-      if (r.ok && p.basalt) { const g = await gate.start(snapshot()); if (!g.ok) return g }
-      if (!r.ok && s.proto.basalt && !p.basalt) await gate.start(s);
+      // Xray не перезапускался (конфиг тот же или не прошёл проверку): ворота приводим в порядок сразу
+      if (!r.pending) { if (r.ok) { if (s.proto.basalt && !p.basalt) await gate.stop(); const g = await gateStep(true); if (g?.error) return { r: { ok: false, error: g.error }, settled: null } } else settle() }
       // Порт SOCKS в файрволе: открываем сами (если при установке не было --no-firewall) и сами же закрываем.
       // Закрываем только то, что открыли мы: правило, которое было до нас, не трогаем
       if (r.ok && process.env.MP_FIREWALL !== '0') {
@@ -476,7 +503,7 @@ export function createManager({ db, xray, queue, activeUsers, log, onRestart }) 
           if (o.code === 0 && (/Rule added/.test(o.out) || !o.out.trim())) put('socks_fw', so.port);
         }
       }
-      return r;
+      return { r, settled: r.pending ? settled : null };
     },
     async mtg(on) { const r = await agent('mtg ' + (on ? 'on' : 'off')); return r.code === 0 ? { ok: true } : { ok: false, error: r.out || 'Не получилось' } },
   };

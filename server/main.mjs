@@ -156,6 +156,7 @@ function checkDevices(t) {
 }
 
 // AmneziaWG: пользователи, трафик и кто в сети. Отдельно от Xray: сбой одного не мешает другому
+let xrayDown = 0;   // сколько сверок подряд API Xray не отвечает
 async function awgSync(full, srv, wants) {
   if (typeof wants !== 'function') throw new Error('нет проверки, кому нужно подключение');
   const t = now(), day = dayOf(t);
@@ -172,7 +173,13 @@ async function sync({ full = false } = {}) {
   const laveOnline = await awgSync(full, lave, nodes.wantsLave).catch(e => { log('lave:', e.message); return {} });
   try {
     xrayOk = await xray.apiAlive();
-    if (!xrayOk) { syncError = 'API Xray не отвечает'; return; }
+    if (!xrayOk) {
+      syncError = 'API Xray не отвечает';
+      // Xray лежит, а не перезапускается прямо сейчас: сверка стоит в той же очереди, что смена конфига. Поднимаем сами
+      if (++xrayDown === 3 || xrayDown % 30 === 0) { const r = await agent('xray-restart', 90000); log('Xray не отвечал', xrayDown, 'мин, перезапуск:', r.code === 0 ? 'поднялся' : 'не поднялся: ' + r.out.split('\n').pop()) }
+      return;
+    }
+    xrayDown = 0;
     const t = now(), traffic = await xray.takeTraffic(), day = dayOf(t);
     const add = db.prepare('UPDATE users SET up = up + ?, down = down + ?, last_active = ? WHERE id = ?');
     const addDay = db.prepare('INSERT INTO traffic_daily (user_id, day, up, down) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, day) DO UPDATE SET up = up + excluded.up, down = down + excluded.down');

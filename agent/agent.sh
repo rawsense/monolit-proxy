@@ -54,7 +54,7 @@ case "$cmd" in
     [[ "$a1" =~ ^[A-Za-z0-9._-]+\.json$ ]] || { echo "плохое имя файла"; fin 2; }
     "$XRAY_BIN" run -test -c "$CFGDIR/$a1" 2>&1 | tail -n 8; fin "${PIPESTATUS[0]}" ;;
   xray-restart)
-    systemctl restart xray 2>&1; sleep 1
+    systemctl reset-failed xray 2>/dev/null; systemctl restart xray 2>&1; sleep 1
     st=$(xray_wait); echo "$st"; [ "$st" = active ] && fin 0 || fin 1 ;;
   nginx-reload)
     nginx -t 2>&1 | tail -n 3; [ "${PIPESTATUS[0]}" = 0 ] || fin 1
