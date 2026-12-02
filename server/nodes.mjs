@@ -604,5 +604,5 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
     return bad('Нет такого действия', 404);
   }
 
-  return { kindsOn, userKinds, linkClients, exitGroups, userKeys, ensureLinks, render, links, linkList, onlineMap, http, api, state, kitOf, defKit, pickKit, nodeConfig, usable, wantsAwg, mirrors, subHost, announced, all: () => all().map((n) => ({ ...n, info: J(n.info, {}) })), joined };
+  return { kindsOn, userKinds, linkClients, exitGroups, userKeys, ensureLinks, render, links, linkList, onlineMap, http, api, state, kitOf, defKit, pickKit, nodeConfig, usable, wantsAwg, wantsLave, mirrors, subHost, announced, all: () => all().map((n) => ({ ...n, info: J(n.info, {}) })), joined };
 }

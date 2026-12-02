@@ -156,7 +156,8 @@ function checkDevices(t) {
 }
 
 // AmneziaWG: пользователи, трафик и кто в сети. Отдельно от Xray: сбой одного не мешает другому
-async function awgSync(full, srv = awg, wants = nodes.wantsAwg) {
+async function awgSync(full, srv, wants) {
+  if (typeof wants !== 'function') throw new Error('нет проверки, кому нужно подключение');
   const t = now(), day = dayOf(t);
   const r = await srv.sync(users().filter(u => userState(u, t) === 'active' && wants(u)), { full });
   for (const [id, v] of Object.entries(r.traffic)) {
@@ -167,7 +168,7 @@ async function awgSync(full, srv = awg, wants = nodes.wantsAwg) {
 }
 
 async function sync({ full = false } = {}) {
-  const awgOnline = await awgSync(full).catch(e => { log('awg:', e.message); return {} });
+  const awgOnline = await awgSync(full, awg, nodes.wantsAwg).catch(e => { log('awg:', e.message); return {} });
   const laveOnline = await awgSync(full, lave, nodes.wantsLave).catch(e => { log('lave:', e.message); return {} });
   try {
     xrayOk = await xray.apiAlive();

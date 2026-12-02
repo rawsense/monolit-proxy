@@ -73,3 +73,28 @@ test('набор: отображаемое имя и ссылка поддерж
   k = nodes.state().kits.find((x) => x.id === id);
   assert.equal(k.title, ''); assert.equal(k.support_url, '');
 });
+
+test('Lave в наборе: сверка знает, кому он нужен, а в подписке он только для monolit client', () => {
+  const db = openDb(':memory:');
+  const vision = { tag: 'vision-in', port: 443, listen: '0.0.0.0' };
+  const xray = { detect: () => ({ vision }), addClient: async () => {}, removeClient: async () => {} };
+  const exits = createExits({ db, log: () => {} });
+  const ob = { tag: 'proxy', protocol: 'wireguard', settings: { lave: { v: 1, forms: [] } } };
+  const nodes = createNodes({ db, xray, log: () => {}, dayOf: () => '2026-12-02', users: () => [], exits,
+    server: () => ({ name: 'main', domain: 'vpn.example.com', fp: 'firefox', ports: { vision: 443 } }),
+    awg: { ready: () => false }, lave: { ready: () => true, conf: () => ({ port: 45001 }), outbound: () => ob } });
+  const kit = Number(db.prepare("INSERT INTO kits (name) VALUES ('lave')").run().lastInsertRowid);
+  db.prepare("INSERT INTO kit_lines (kit_id, name, proto) VALUES (?, 'Свой', 'lave')").run(kit);
+  const plain = Number(db.prepare("INSERT INTO kits (name) VALUES ('обычный')").run().lastInsertRowid);
+  db.prepare("INSERT INTO kit_lines (kit_id, name, proto) VALUES (?, 'Основной', 'vision')").run(plain);
+  const row = (id) => db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+  const a = row(addUser(db, 'a', kit)), b = row(addUser(db, 'b', plain));
+  assert.equal(typeof nodes.wantsLave, 'function', 'сверке нужна функция «кому нужен Lave»');
+  assert.equal(nodes.wantsLave(a), true); assert.equal(nodes.wantsLave(b), false);
+  assert.equal(nodes.wantsAwg(a), false, 'Lave не должен считаться AmneziaWG');
+  assert.deepEqual(nodes.userKinds(a), [], 'Lave не вход Xray');
+  const parsed = { tpl: '{"remarks": "${REMARK}", "outbounds": [${PROXY_OUTBOUND}]}', outbounds: {}, version: 1 };
+  const mine = nodes.render(parsed, a, { name: 'main', domain: 'vpn.example.com', ports: {} }, { lave: true });
+  assert.equal(mine.length, 1); assert.equal(mine[0].outbounds[0].settings.lave.v, 1);
+  assert.equal(nodes.render(parsed, a, { name: 'main', domain: 'vpn.example.com', ports: {} }, {}).length, 0, 'чужому приложению Lave не выдаётся');
+});
