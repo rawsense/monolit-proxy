@@ -84,7 +84,7 @@ const PAGE = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta n
 <body><form onsubmit="event.preventDefault();this.querySelector('p').textContent='Неверный логин или пароль'"><h1>Вход</h1><input placeholder="Логин" autocomplete="username"><input type="password" placeholder="Пароль" autocomplete="current-password"><button>Войти</button><p></p></form></body></html>
 `;
 
-export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, exits, net = () => null }) {
+export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, exits, net = () => null, cf = () => false }) {
   const WG = (k) => k === 'awg' || k === 'lave';   // не входы основного Xray: отдельные службы (AmneziaWG и Lave)
   // входы этого сервера: что нашлось в конфиге Xray, плюс AmneziaWG, если он включён
   const detect = () => ({ ...xray.detect(), ...(awg?.ready() ? { awg: { port: awg.conf().port } } : {}), ...(lave?.ready() ? { lave: { port: lave.conf().port } } : {}), ...(server().basalt ? { basalt: server().basalt } : {}) });
@@ -257,13 +257,16 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
   // opts.hy2 — то же для Hysteria2, но причина другая: monolit client начинает соединение QUIC как Chrome, остальные —
   // как библиотека quic-go. Чужой клиент на том же порту выдаёт сервер, поэтому Hysteria2 получает только свой
   // Подключение на адресе сервера: клиент идёт на этот IP, имя сайта в рукопожатии остаётся доменом сервера.
-  // Basalt на адресе — это и QUIC, и запасной путь по TCP: оба ведут на этот адрес
+  // Basalt на адресе — это и QUIC, и запасной путь по TCP: оба ведут на этот адрес.
+  // У адреса бывает своё имя сайта (domain): тогда входы, где имя проверяет nginx или Reality (Vision, XHTTP, Basalt),
+  // идут с ним. Hysteria2 и Lave остаются с именем сервера: сертификат у них свой
   function readdress(cfg, a, srv) {
     const fix = (ob) => {
       const v = ob.settings?.vnext?.[0]; if (v) v.address = a.addr;
       if (ob.protocol === 'hysteria' && ob.settings?.address) ob.settings.address = a.addr;
       for (const p of ob.settings?.peers || []) if (p.endpoint) p.endpoint = `${a.addr}:${String(p.endpoint).split(':').pop()}`;
       const t = ob.streamSettings?.tlsSettings; if (t && !t.serverName) t.serverName = srv.domain;
+      if (a.domain && ob.protocol === 'vless') for (const x of [t, ob.streamSettings?.realitySettings]) if (x && x.serverName === srv.domain) x.serverName = a.domain;
     };
     for (const ob of cfg.outbounds || []) if (ob.settings?.vnext || ob.settings?.peers || (ob.protocol === 'hysteria' && ob.settings?.address)) fix(ob);
     if (cfg.basalt?.tcp) fix(cfg.basalt.tcp);
@@ -345,7 +348,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
       else if (l.proto === 'hy2') push(l, `hysteria2://${encodeURIComponent(lu.hy2)}@${d}:${srv.ports.hy2}?sni=${d}&alpn=h3#${name}`);
     } finally {
       // на адресе сервера: в ссылке его IP, имя сайта (sni) прежнее. Ссылку AmneziaWG собирает сама служба со своим адресом
-      if (ad) for (let i = out.length - 1; i >= from; i--) { if (out[i].proto === PROTO.awg) { if (boundIp(awg) !== ad.addr) out.splice(i, 1) } else out[i].url = out[i].url.replace(`@${d}:`, () => `@${ad.addr}:`) }
+      if (ad) for (let i = out.length - 1; i >= from; i--) { if (out[i].proto === PROTO.awg) { if (boundIp(awg) !== ad.addr) out.splice(i, 1) } else { out[i].url = out[i].url.replace(`@${d}:`, () => `@${ad.addr}:`); if (ad.domain && out[i].proto !== PROTO.hy2 && out[i].proto !== PROTO.lave) out[i].url = out[i].url.replace(`&sni=${d}&`, () => `&sni=${ad.domain}&`) } }
     } }
     return out;
   }
@@ -510,6 +513,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
   // своей настройкой (Lave, AmneziaWG), открыт всегда: иначе добавление адреса в список закрыло бы работающий вход.
   // Когда входы Xray и ворота слушают один свой адрес (способ «Второй IP»), их порты с дополнительного адреса
   // пробрасываются на него (to, ftcp, fudp): иначе пакеты на новый адрес никто бы не принял
+  const wantDomain = new Set();   // адреса, которым прямо сейчас выпускается сертификат: проверке нужен порт 80
   function fwAddrs() {
     const d = detect();
     return addrs().filter(addrLive).map((a) => {
@@ -519,7 +523,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
       if (ps.includes('hy2') && d.hy2) udp.add(d.hy2.port || 443);
       if (ps.includes('basalt') && d.basalt) { udp.add(d.basalt.port || 443); if (d.xhttp) tcp.add(443) }   // Basalt — это и запасной путь по TCP
       const fwd = via && (tcp.size || udp.size) ? { to: bind, ftcp: [...tcp], fudp: [...udp] } : {};
-      if (tcp.has(443)) tcp.add(80);   // сайт с 443 без 80 не бывает: там переадресация на https (nginx слушает 80 на всех адресах)
+      if (tcp.has(443) || a.domain || wantDomain.has(a.id)) tcp.add(80);   // сайт с 443 без 80 не бывает: там переадресация на https (nginx слушает 80 на всех адресах)
       if ((ps.includes('awg') || boundIp(awg) === a.addr) && d.awg?.port) udp.add(d.awg.port);
       if ((ps.includes('lave') || boundIp(lave) === a.addr) && d.lave?.port) udp.add(d.lave.port);
       return { ip: a.addr, tcp: [...tcp], udp: [...udp], open: !!a.open, ...fwd };
@@ -622,7 +626,8 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
         return { id: n.id, name: n.name, addr: n.addr, mask: n.mask, domain: n.domain, ru_direct: !!n.ru_direct, udp: n.udp === 'basalt' ? 'basalt' : 'hy2', gate: !!i.gate, lave: !!i.lave, lave_port: nodeLave(n)?.port || 0, tls: tls(n), cert_err: n.domain && !tls(n) ? i.cert_err || '' : '', old_agent: joined(n) && !!n.seen_at && !!i.xray && !(i.v >= 2), joined: joined(n), waiting: !!n.join_hash, seen: n.seen_at, up: joined(n) && t - n.seen_at < SEEN, xray: i.xray || '', load: i.load || '', xray_ok: i.active !== false, err: i.err || '',
           online: on && t - on.at < SEEN ? Object.keys(on.ips).length : 0, day: dayBytes(n.id) } }),
       // адреса этого сервера — в том же списке серверов, с пометкой kind: набор выбирает их как сервер
-      addrs: addrs().map((a) => ({ id: a.id, kind: 'addr', name: a.name, addr: a.addr, protos: addrProtos(a), open: !!a.open, live: addrLive(a) })),
+      addrs: addrs().map((a) => ({ id: a.id, kind: 'addr', name: a.name, addr: a.addr, domain: a.domain || '', protos: addrProtos(a), open: !!a.open, live: addrLive(a) })),
+      addr_domain: { can: !!server().reality, cf: !!cf() },
       free_ips: freeIps(),
       gate_ready: gateReady(),
       sub_hosts: subHosts(),
@@ -700,10 +705,36 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
           const protos = b.protos !== undefined ? LOCAL.filter((p) => [].concat(b.protos).includes(p)) : addrProtos(n), open = b.open !== undefined ? (b.open ? 1 : 0) : n.open;
           db.prepare('UPDATE nodes SET name = ?, protos = ?, open = ? WHERE id = ?').run(name, JSON.stringify(protos), open, n.id);
           const err = await fw(() => db.prepare('UPDATE nodes SET name = ?, protos = ?, open = ? WHERE id = ?').run(n.name, n.protos, n.open, n.id)); if (err) return bad(err);
+          // своё имя сайта: A-запись (сама, если домен в подключённой зоне Cloudflare), сертификат, сайт nginx, вход Reality, ворота
+          if (b.domain !== undefined && String(b.domain || '').trim().toLowerCase() !== (n.domain || '')) {
+            const dom = String(b.domain || '').trim() ? cleanHost(b.domain) : '';
+            if (dom === null || (String(b.domain || '').trim() && !dom)) return bad('Домен выглядит так: se2.example.ru');
+            const names = (skip) => addrs().filter((a) => a.id !== skip && a.domain).map((a) => a.domain);
+            if (dom) {
+              if (!server().reality) return bad('Своё имя у адреса бывает, когда основной вход сервера — Reality');
+              if (dom === server().domain || names(n.id).includes(dom) || all().some((x) => x.domain === dom)) return bad('Этот домен уже занят');
+              if (!h.addrDomains) return bad('Сервер не умеет выпускать сертификаты для адресов');
+              let viaCf = false;
+              if (h.cf?.on()) { try { await h.cf.setA(dom, n.addr); viaCf = true } catch (e) { if (!/не видит зону/.test(e.message)) return bad(e.message) } }
+              if (!viaCf) { const a = await h.resolve?.(dom).catch(() => []) || []; if (!a.includes(n.addr)) return bad(`A-запись ${dom} должна указывать на ${n.addr}${a.length ? ', сейчас там ' + a.join(', ') : ''}`) }
+              wantDomain.add(n.id);
+              try {
+                const f = await h.firewall?.(); if (f?.ok === false) return bad(f.error || 'Помощник на сервере не ответил');
+                const e2 = await h.addrDomains([...names(n.id), dom], dom); if (e2) return bad(e2);
+                db.prepare('UPDATE nodes SET domain = ? WHERE id = ?').run(dom, n.id);
+                log(`адрес ${n.addr}: имя сайта ${dom}${viaCf ? ', A-запись поставлена в Cloudflare' : ''}`);
+              } finally { wantDomain.delete(n.id); await h.firewall?.() }
+            } else {
+              const e2 = await h.addrDomains?.(names(n.id), ''); if (e2) return bad(e2);
+              db.prepare("UPDATE nodes SET domain = '' WHERE id = ?").run(n.id); await h.firewall?.();
+              log(`адрес ${n.addr}: своё имя сайта убрано`);
+            }
+          }
           return ok();
         }
         if (M === 'DELETE') {
           db.prepare('DELETE FROM kit_lines WHERE out = ?').run(n.id); db.prepare('DELETE FROM nodes WHERE id = ?').run(n.id);
+          if (n.domain) await h.addrDomains?.(addrs().filter((a) => a.domain).map((a) => a.domain), '');
           await h.firewall?.(); log(`адрес ${n.addr} убран из серверов`); return ok();
         }
       }

@@ -129,7 +129,7 @@ const DS_KEY = (k) => (document.documentElement.dataset.store ? document.documen
 })();
 </script>
 <script>document.documentElement.classList.add('js')</script>
-<script src="_/admin.js?v=7ce2823464" defer></script>
+<script src="_/admin.js?v=23fc40d19d" defer></script>
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="mp-mark" viewBox="0 0 24 24"><path d="M4.5 19 V10.5 Q4.5 6 8.25 6 Q12 6 12 10.5 V19 M12 10.5 Q12 6 15.75 6 Q19.5 6 19.5 10.5 V19" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/></symbol></svg>
@@ -678,6 +678,7 @@ const DS_KEY = (k) => (document.documentElement.dataset.store ? document.documen
     <form class="mp-section mp-form" id="ad-s-form" novalidate>
       <span class="t-label">Настройки</span>
       <label class="field"><span class="label">Название</span><input data-flag class="input" name="name" maxlength="24" autocomplete="off"></label>
+      <label class="field" id="ad-s-dom-f"><span class="label">Домен</span><input class="input" name="domain" maxlength="100" autocomplete="off" spellcheck="false" placeholder="se2.example.ru"><span class="hint" id="ad-s-dom-h"></span></label>
       <div class="field"><span class="label">Принимает</span><div class="mp-ad-protos" id="ad-s-protos"></div><span class="hint">Снаружи на адресе открыто только отмеченное</span></div>
       <label class="choice" id="ad-s-open-f"><input type="checkbox" role="switch" class="switch" name="open"><span>Вход по UDP открыт всем<small>Защита прямого входа на этот адрес не действует</small></span></label>
     </form>

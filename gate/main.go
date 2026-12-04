@@ -45,6 +45,12 @@ type config struct {
 	// отказ на слишком длинный адрес). Задан — page не используется
 	PageSock string `json:"pageSock"` // «/dev/shm/monolit-tls.sock»
 	PageTLS  bool   `json:"pageTls"`  // на сокете TLS (сайт для входа Reality)
+	// Другие имена сайта со своими сертификатами (имена дополнительных адресов сервера): выбираются по имени из рукопожатия
+	Certs []struct {
+		Name string `json:"name"`
+		Cert string `json:"cert"`
+		Key  string `json:"key"`
+	} `json:"certs"`
 }
 
 // Сертификат перечитывается, когда файл обновился: продление не должно требовать перезапуска
@@ -201,6 +207,21 @@ func main() {
 	if _, err := certs.get(nil); err != nil {
 		log.Fatalf("сертификат: %v", err)
 	}
+	byName := map[string]*certStore{}
+	for _, c := range cfg.Certs {
+		s := &certStore{cert: c.Cert, key: c.Key}
+		if _, err := s.get(nil); err != nil { // без него ворота работают под основным именем
+			log.Printf("сертификат %s: %v", c.Name, err)
+			continue
+		}
+		byName[strings.ToLower(c.Name)] = s
+	}
+	pick := func(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
+		if s := byName[strings.ToLower(h.ServerName)]; s != nil {
+			return s.get(h)
+		}
+		return certs.get(h)
+	}
 
 	// страница для посторонних: тот же сайт, что по TCP; имя сайта в запросе не меняем
 	toPage := &httputil.ReverseProxy{
@@ -271,7 +292,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("порт: %v", err)
 	}
-	ln, err := quic.ListenEarly(udp, &tls.Config{GetCertificate: certs.get, NextProtos: []string{"h3"}, MinVersion: tls.VersionTLS13}, &quic.Config{})
+	ln, err := quic.ListenEarly(udp, &tls.Config{GetCertificate: pick, NextProtos: []string{"h3"}, MinVersion: tls.VersionTLS13}, &quic.Config{})
 	if err != nil {
 		log.Fatalf("QUIC: %v", err)
 	}

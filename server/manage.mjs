@@ -144,7 +144,9 @@ export function createManager({ db, xray, queue, activeUsers, log, onRestart }) 
   }
   const nextId = (routes) => Math.max(0, ...routes.map((r) => r.id)) + 1;
   // Имена, под которыми отвечает сайт Reality: домен и запасные домены, у которых есть сертификат
-  const realityNames = () => [getSetting(db, 'domain'), ...String(process.env.MP_ALT || '').replace(/^"|"$/g, '').split(/[,;]/).map((x) => x.split(/[:|]/)).filter(([d, c, k]) => d && c && k).map(([d]) => d)]
+  // имена дополнительных адресов сервера (nodes.mjs): сертификат каждого — Let's Encrypt на хосте
+  const addrNames = () => getSetting(db, 'addr_domains', '').split(',').filter(Boolean);
+  const realityNames = () => [getSetting(db, 'domain'), ...addrNames(), ...String(process.env.MP_ALT || '').replace(/^"|"$/g, '').split(/[,;]/).map((x) => x.split(/[:|]/)).filter(([d, c, k]) => d && c && k).map(([d]) => d)]
     .filter((d, i, a) => d && a.indexOf(d) === i);
   // Идёт ли мягкий переход на Reality: включён, срок не вышел, прежний вид входа известен
   const softOn = (s) => !!s.reality && !!s.stash?.tls && Number(getSetting(db, 'reality_soft_until', '0')) > now();
@@ -188,6 +190,7 @@ export function createManager({ db, xray, queue, activeUsers, log, onRestart }) 
       cfg.inbounds = cfg.inbounds.filter((i) => i.tag !== OLD_TAG);
       const soft = softOn(s), rs = vi.streamSettings?.realitySettings;
       if (rs) rs.dest = soft ? OLD_SOCK : SOCK_TLS;
+      if (rs) rs.serverNames = realityNames();   // имя дополнительного адреса добавили или убрали
       if (rs && soft) cfg.inbounds.push({ tag: OLD_TAG, listen: OLD_SOCK + ',0666', protocol: 'vless',
         settings: { clients: [], decryption: 'none', fallbacks: structuredClone(s.stash.tls.fallbacks) },
         streamSettings: { ...structuredClone(s.stash.tls.streamSettings), rawSettings: { acceptProxyProtocol: true } },
@@ -409,7 +412,8 @@ export function createManager({ db, xray, queue, activeUsers, log, onRestart }) 
         tunnel: /^[/@]/.test(sock) ? 'unix:' + sock : `tcp:${sock || '127.0.0.1'}:${xh.port}`, realIp: true,
         page: `http://127.0.0.1:${Number(String(process.env.MP_LISTEN || '').split(':').pop()) || 7380}${H3_MARK}`,
         // при входе Reality сайт по TCP отдаёт nginx на своём сокете: страницу по HTTP/3 берём там же, чтобы ответы совпадали
-        ...(s.reality ? { pageSock: SOCK_TLS, pageTls: true } : {}) };
+        ...(s.reality ? { pageSock: SOCK_TLS, pageTls: true } : {}),
+        ...(addrNames().length ? { certs: addrNames().map((d) => ({ name: d, cert: `/etc/letsencrypt/live/${d}/fullchain.pem`, key: `/etc/letsencrypt/live/${d}/privkey.pem` })) } : {}) };
     },
     // положить сборку и настройки, запустить; перезапуск — только когда что-то из них сменилось (обновление, другой путь)
     async start(s) {

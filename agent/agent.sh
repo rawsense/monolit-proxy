@@ -294,6 +294,22 @@ case "$cmd" in
     systemctl reload nginx 2>&1 || { back; fin 1; }
     grep -q '^MP_ENTRY=' "$f" && sed -i "s/^MP_ENTRY=.*/MP_ENTRY=$dom/" "$f" || echo "MP_ENTRY=$dom" >> "$f"
     echo "ok"; fin 0 ;;
+  addrcert)   # addrcert ДОМЕН — сертификат Let's Encrypt для имени дополнительного адреса сервера (server/nodes.mjs)
+    [[ "$a1" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] && [ ${#a1} -le 100 ] || { echo "плохой домен"; fin 2; }
+    grep -qxF "$a1" "${MP_DATA_DIR:-/var/lib/monolit}/addr-domains" 2>/dev/null || { echo "Домена нет в списке адресов"; fin 2; }
+    [ -s "/etc/letsencrypt/live/$a1/fullchain.pem" ] && { echo ok; fin 0; }
+    command -v certbot >/dev/null || { echo "На сервере нет certbot"; fin 1; }
+    command -v nginx >/dev/null && [ -d /etc/nginx ] || { echo "nginx не найден"; fin 1; }
+    bk=/root/backups/nginx-$(date +%Y%m%d-%H%M%S)-before-addrcert.tgz; mkdir -p /root/backups
+    tar czf "$bk" -C / etc/nginx || { echo "не получилось сохранить копию nginx"; fin 1; }
+    out=$(timeout 170 certbot certonly -n --agree-tos --register-unsafely-without-email --nginx -d "$a1" 2>&1); rc=$?
+    # certbot на время проверки правит настройки nginx и возвращает их сам; если после него nginx их не принимает — копия
+    nginx -t >/dev/null 2>&1 || { tar xzf "$bk" -C /; nginx -t >/dev/null 2>&1 && systemctl reload nginx; }
+    if [ $rc != 0 ] || [ ! -s "/etc/letsencrypt/live/$a1/fullchain.pem" ]; then
+      echo "$out" | grep -iE "detail:|problem|error" | tail -n 1 | cut -c1-300
+      echo "Сертификат для $a1 не выпущен"; fin 1
+    fi
+    echo ok; fin 0 ;;
   tlssite)   # сайт nginx для входа Reality: TLS принимает nginx с сертификатом домена (на внутреннем сокете, пока Reality выключен — без дела)
     [[ "${MP_MODE:-}" =~ ^(bare|ip2)$ ]] || { echo "Reality включается, когда на 443 только monolit"; fin 1; }
     [ -n "${MP_CERT:-}" ] && [ -f "${MP_CERT:-}" ] && [ -f "${MP_KEY:-}" ] || { echo "Не нашёл сертификат домена (MP_CERT в /etc/monolit.env)"; fin 1; }
@@ -302,6 +318,10 @@ case "$cmd" in
     tar czf "$bk" -C / etc/nginx || { echo "не получилось сохранить копию nginx"; fin 1; }
     new=1; [ -e /etc/nginx/conf.d/monolit-reality.conf ] && new=0
     alt=${MP_ALT:-}; alt=${alt#\"}; alt=${alt%\"}
+    # имена дополнительных адресов сервера (список ведёт админка): у каждого свой сертификат Let's Encrypt
+    for d in $(cat "${MP_DATA_DIR:-/var/lib/monolit}/addr-domains" 2>/dev/null); do
+      [[ "$d" =~ ^[a-z0-9.-]{4,100}$ ]] && [ -s "/etc/letsencrypt/live/$d/fullchain.pem" ] && alt="$alt,$d:/etc/letsencrypt/live/$d/fullchain.pem:/etc/letsencrypt/live/$d/privkey.pem"
+    done
     out=$(docker run --rm -v /etc/nginx:/etc/nginx monolit-proxy node /app/server/init.mjs tlssite --domain "$MP_DOMAIN" --port "${MP_LISTEN##*:}" --cert "$MP_CERT" --key "$MP_KEY" --alt "$alt" 2>&1) || { echo "$out" | tail -n 2; fin 1; }
     back() { [ $new = 1 ] && rm -f /etc/nginx/conf.d/monolit-reality.conf; tar xzf "$bk" -C /; nginx -t >/dev/null 2>&1 && systemctl reload nginx; }
     if ! t=$(nginx -t 2>&1); then back; echo "nginx не принял сайт для Reality: $(echo "$t" | grep -m1 emerg)"; fin 1; fi

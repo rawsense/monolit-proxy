@@ -26,7 +26,7 @@
     Object.assign(s, { main: { day: 41.2 * 1024 ** 3, protos: ['vision', 'hy2'], ports: { vision: ['TCP', 443], hy2: ['UDP', 443] } },
       node_ports: { reality: ['TCP', 443], xhttp: ['TCP', 443], vision: ['TCP', 8443], hy2: ['UDP', 443], basalt: ['UDP', 443] }, gate_ready: true,
       sub_hosts: [{ id: 1, name: 'Москва', host: 'msk.example.ru' }],
-      addrs: [{ id: 3, kind: 'addr', name: 'Швеция 2', addr: '91.107.202.80', protos: ['hy2'], open: false, live: true }], free_ips: ['91.107.202.81', '91.107.202.82'],
+      addrs: [{ id: 3, kind: 'addr', name: 'Швеция 2', addr: '91.107.202.80', protos: ['hy2'], open: false, live: true, domain: '' }], addr_domain: { can: true, cf: true }, free_ips: ['91.107.202.81', '91.107.202.82'],
       nodes: [{ id: 1, name: 'Москва', addr: '185.104.248.17', mask: 'ya.ru', joined: true, waiting: false, seen: t - 10, up: true, xray: '25.10.15', load: '0.04', xray_ok: true, err: '', online: 2, day: 7.8 * 1024 ** 3 },
         { id: 2, name: 'Германия', addr: '91.107.202.44', mask: 'ya.ru', joined: true, waiting: false, seen: t - 7200, up: false, xray: '25.9.11', load: '', xray_ok: true, err: '', online: 0, day: 0 }],
       kits: [{ id: 1, name: 'Обычный', is_default: true, users: 0, lines: [{ id: 1, name: 'aeza Vision', out: 0, via: 0, proto: 'vision', on: true, problem: '' }, { id: 2, name: 'aeza Hysteria2', out: 0, via: 0, proto: 'hy2', on: true, problem: '' }] },
@@ -47,7 +47,7 @@
       s.addrs.push(a); s.free_ips = s.free_ips.filter((x) => x !== b.ip); extra = { node: a.id }
     } else if ((m = /^api\/nodes\/(\d+)$/.exec(path)) && (s.addrs || []).some((a) => a.id === Number(m[1]))) {
       const a = s.addrs.find((x) => x.id === Number(m[1]))
-      if (method === 'PATCH') Object.assign(a, { name: b.name || a.name, protos: b.protos || a.protos, open: b.open ?? a.open })
+      if (method === 'PATCH') Object.assign(a, { name: b.name || a.name, protos: b.protos || a.protos, open: b.open ?? a.open, domain: (b.domain ?? a.domain ?? '').trim() })
       else { s.addrs = s.addrs.filter((x) => x !== a); s.free_ips.push(a.addr); s.kits.forEach((k) => { k.lines = k.lines.filter((l) => l.out !== a.id) }) }
       s.kits.forEach((k) => k.lines.forEach((l) => { if (l.out === a.id) l.problem = a.protos.includes(l.proto) ? '' : `На адресе «${a.name}» ${PROTO[l.proto]} выключен` }))
     } else if (path === 'api/nodes' && method === 'POST') {
@@ -172,7 +172,9 @@
     $('ad-s-badge').className = 'badge badge-' + { 'is-ok': 'success', 'is-warn': 'warning', 'is-bad': 'danger' }[adKind(a)]; $('ad-s-badge').lastElementChild.textContent = a.live ? (a.protos.length ? 'Принимает людей' : 'Ничего не принимает') : 'Адреса нет на сервере'
     put($('ad-s-kv'), [['Занят', usage(a.id)], ['Сервер', S().settings.server_name]].map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join(''))
     if (!form) return
-    const f = $('ad-s-form'); f.name.value = a.name; f.open.checked = !!a.open
+    const f = $('ad-s-form'); f.name.value = a.name; f.open.checked = !!a.open; f.domain.value = a.domain || ''
+    $('ad-s-dom-f').hidden = !S().addr_domain?.can
+    $('ad-s-dom-h').textContent = S().addr_domain?.cf ? 'A-запись в Cloudflare поставится сама, сертификат выпустится при сохранении' : `A-запись домена должна указывать на ${a.addr}, сертификат выпустится при сохранении`
     // выбирать можно из того, что на этом сервере включено; порт справа — тот же, что у сервера
     $('ad-s-protos').innerHTML = (S().main?.protos || []).map((p) => `<label class="choice"><input type="checkbox" role="switch" class="switch" name="p" value="${p}"${a.protos.includes(p) ? ' checked' : ''}><span>${esc(label({ proto: p, out: 0, via: 0 }))}</span><span class="mp-ad-port">${portOf(p, 0)}</span></label>`).join('')
     $('ad-s-open-f').hidden = !S().guard?.on
@@ -180,7 +182,7 @@
   $('ad-s-form').addEventListener('submit', (e) => {
     e.preventDefault(); const f = e.target
     busy(document.querySelector('[form="ad-s-form"]'), async () => {
-      try { await call('PATCH', 'api/nodes/' + adId, { name: f.name.value, protos: [...f.querySelectorAll('[name=p]:checked')].map((x) => x.value), open: f.open.checked }); $('ad-sheet').close(); toast({ type: 'success', title: 'Адрес сохранён', text: addr(adId)?.name }) }
+      try { await call('PATCH', 'api/nodes/' + adId, { name: f.name.value, protos: [...f.querySelectorAll('[name=p]:checked')].map((x) => x.value), open: f.open.checked, ...(S().addr_domain?.can ? { domain: f.domain.value } : {}) }); $('ad-sheet').close(); toast({ type: 'success', title: 'Адрес сохранён', text: addr(adId)?.name }) }
       catch (err) { fail(err) }
     })
   })

@@ -70,7 +70,7 @@ const awg = createAwg({ db, log, agent, domain: () => getSetting(db, 'domain'), 
 const lave = createLave({ db, log, agent, domain: () => getSetting(db, 'domain'), outIp: () => getSetting(db, 'out_ip', ''), onReady: () => { queueSync({ full: true }) } });
 const exits = createExits({ db, log });
 const cf = createCf({ db, log });   // A-запись домена в Cloudflare: меняется сама при переводе VPN на другой адрес
-const nodes = createNodes({ db, xray, log, dayOf, server: serverCtx, users, awg, lave, exits, net: () => netNow && { ips: netNow.ips || [], main: [netNow.ip1, ip2()].filter(Boolean), bind: ip2() } });
+const nodes = createNodes({ db, xray, log, dayOf, server: serverCtx, users, awg, lave, exits, net: () => netNow && { ips: netNow.ips || [], main: [netNow.ip1, ip2()].filter(Boolean), bind: ip2() }, cf: () => cf.on() });
 // прямой вход по UDP (Hysteria2, AmneziaWG этого сервера) только с адресов из списка и с нод: guard.mjs
 const guard = createGuard({ get: (k) => getSetting(db, k, ''), set: (k, v) => setSetting(db, k, v), agent, own: ownAddrs, log: (m) => log(m),
   ports: () => { const d = xray.detect(), out = []; if (d.hy2?.port) out.push(d.hy2.port); const bs = mgr.basalt(); if (bs && !out.includes(bs.port)) out.push(bs.port); try { if (awg.ready()) out.push(awg.conf().port) } catch {} try { if (lave.ready()) out.push(lave.conf().port) } catch {} return out },
@@ -577,7 +577,7 @@ async function adminApi(req, res, path) {
   }
   if (!authed(req)) return json(res, 401, { error: 'Нужно войти' });
   const m = /^\/api\/users\/(\d+)(\/[a-z-]+)?$/.exec(path);
-  if (/^\/api\/(nodes|kits|lines)(\/|$)/.test(path)) return nodes.api(req, res, path, { json, readBody, state: stateForAdmin, sync: () => queueSync({ full: true }), resolve: resolve4, look: () => netLook().catch(() => null), firewall: () => guard.apply(true) });
+  if (/^\/api\/(nodes|kits|lines)(\/|$)/.test(path)) return nodes.api(req, res, path, { json, readBody, state: stateForAdmin, sync: () => queueSync({ full: true }), resolve: resolve4, look: () => netLook().catch(() => null), firewall: () => guard.apply(true), cf: { on: () => cf.on(), setA: (d, ip) => cf.setA(d, ip) }, addrDomains });
 
   if (path === '/api/logout' && req.method === 'POST') { db.prepare('DELETE FROM sessions WHERE token = ?').run(cookie(req).mp_s); return send(res, 200, '{}', { 'set-cookie': `mp_s=; Path=${ADMIN}; Max-Age=0` }); }
   if (path === '/api/state' && req.method === 'GET') { guardVisitor = ipOf(req); return json(res, 200, stateForAdmin()); }
@@ -928,6 +928,27 @@ function subscription(req, res, tok, mode) {
   const own = /monolit-client\//i.test(ua);
   const body = st === 'active' && tpl ? nodes.render(tpl.parsed, u, ctx.server, { awg: own, lave: own, hy2: own, basalt: own }) : [];
   return send(res, 200, JSON.stringify(body, null, 2), { ...headers, 'content-type': 'application/json; charset=utf-8' });
+}
+
+// Имена дополнительных адресов сервера. list — все имена после правки, fresh — новое, которому нужен сертификат.
+// Порядок: список для помощника → сертификат → сайт nginx под этим именем → имя во входе Reality → сертификат воротам.
+// Возвращает текст ошибки или ''; при ошибке список остаётся прежним
+async function addrDomains(list, fresh) {
+  const file = join(DATA, 'addr-domains'), was = getSetting(db, 'addr_domains', '');
+  const put = (l) => writeFileSync(file, l.length ? l.join('\n') + '\n' : '');
+  const last = (r, d) => (r.out || '').trim().split('\n').filter(Boolean).slice(-2).join(' ') || d;
+  try {
+    put(list);
+    if (fresh) { const r = await agent('addrcert ' + fresh, 200000); if (r.code !== 0) { put(was.split(',').filter(Boolean)); return r.code === 2 && !/домен/i.test(r.out || '') ? 'Помощник на сервере старый: обновите monolit' : last(r, 'Сертификат не выпущен') } }
+    const t = await agent('tlssite', 60000);
+    if (t.code !== 0) { put(was.split(',').filter(Boolean)); return last(t, 'nginx не принял сайт') }
+    setSetting(db, 'addr_domains', list.join(','));
+    const r = await mgr.apply('Имена сайта для адресов сервера', null);
+    if (!r.ok) { setSetting(db, 'addr_domains', was); put(was.split(',').filter(Boolean)); await agent('tlssite', 60000); return r.error || 'Xray не принял настройки' }
+    const g = await mgr.gateSync(); if (g?.ok === false) log('ворота: ' + g.error);
+    log('имена адресов сервера: ' + (list.join(', ') || 'нет'));
+    return '';
+  } catch (e) { return e.message }
 }
 
 const http = createServer(async (req, res) => {

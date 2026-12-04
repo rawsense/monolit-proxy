@@ -14,13 +14,13 @@ const TPL = { version: '1', tpl: '{"remarks":"${REMARK}","outbounds":[$PROXY_OUT
   hy2: '{"tag":"proxy","protocol":"hysteria","settings":{"version":2,"address":"$DOMAIN","port":443},"streamSettings":{"network":"hysteria","security":"tls","tlsSettings":{"serverName":"$DOMAIN"},"hysteriaSettings":{"version":2,"auth":"$xray_shortIds_vrv"}}}' } };
 const MAIN = '203.0.113.7', EXTRA = '203.0.113.19', THIRD = '203.0.113.20';
 
-function setup({ ips = [MAIN, EXTRA, THIRD], laveIp = '', fwCode = 0, bind = '' } = {}) {
+function setup({ ips = [MAIN, EXTRA, THIRD], laveIp = '', fwCode = 0, bind = '', reality = null, more = {} } = {}) {
   const db = openDb(':memory:'), calls = [];
   const d = { vision: { tag: 'v', port: 443, listen: '0.0.0.0' }, xhttp: { tag: 'x', port: 443, path: 'p' }, hy2: { tag: 'h', port: 443 } };
   const xray = { detect: () => d, addClient: async () => {}, removeClient: async () => {} };
   const exits = createExits({ db, log: () => {} });
   const users = () => db.prepare('SELECT * FROM users ORDER BY id').all();
-  const srv = { name: 'main', domain: 'vpn.example.ru', fp: 'firefox', xhttpPath: 'p', ports: { vision: 443, hy2: 443, xhttp: 443 }, basalt: { port: 443 } };
+  const srv = { name: 'main', domain: 'vpn.example.ru', fp: 'firefox', xhttpPath: 'p', ports: { vision: 443, hy2: 443, xhttp: 443 }, basalt: { port: 443 }, reality };
   const lave = { ready: () => true, conf: () => ({ port: 58061, ip: laveIp }), outbound: () => ({ tag: 'proxy', protocol: 'hysteria', settings: { address: laveIp || srv.domain, port: 58061, version: 2 }, streamSettings: { security: 'tls', tlsSettings: { serverName: 'lave' } } }), needStocks: () => {} };
   const nodes = createNodes({ db, xray, log: () => {}, dayOf: () => '2026-12-04', users, exits, server: () => srv, awg: { ready: () => false }, lave, net: () => ({ ips, main: [MAIN], bind }) });
   exits.migrate?.();
@@ -30,7 +30,7 @@ function setup({ ips = [MAIN, EXTRA, THIRD], laveIp = '', fwCode = 0, bind = '' 
   db.prepare("INSERT INTO users (name, token, uuid, hy2, created_at) VALUES ('a', 'tok0000000000000', '11111111-1111-4111-8111-111111111111', 'h', 1)").run();
   const kit = db.prepare('SELECT id FROM kits LIMIT 1').get().id;
   db.prepare('DELETE FROM kit_lines').run();
-  const api = async (method, path, body = {}) => { let r; await nodes.api({ method }, {}, path, { readBody: async () => body, json: (res, code, o) => { r = { code, body: o } }, state: () => nodes.state(), sync: async () => {}, look: async () => {}, firewall: () => guard.apply(true) }); return r };
+  const api = async (method, path, body = {}) => { let r; await nodes.api({ method }, {}, path, { readBody: async () => body, json: (res, code, o) => { r = { code, body: o } }, state: () => nodes.state(), sync: async () => {}, look: async () => {}, firewall: () => guard.apply(true), ...more }); return r };
   return { db, nodes, srv, users, kit, api, calls, guard };
 }
 const lines = (s) => s.nodes.state().kits[0].lines;
@@ -126,4 +126,34 @@ test('команды помощнику', () => {
   assert.equal(addrsCmd([{ ip: '203.0.113.19', tcp: [443, 8443], udp: [] }, { ip: 'нет', tcp: [1] }, { ip: '203.0.113.20', udp: [51820, 51820] }]), 'addrs 203.0.113.19:443,8443:-+203.0.113.20:-:51820');
   assert.equal(guardCmd({ on: true, ips: ['198.51.100.20'], ports: [443], open: ['203.0.113.19', '10.0.0.0/8'] }), 'guard 443 198.51.100.20 203.0.113.19');
   assert.equal(guardCmd({ on: false, ips: ['198.51.100.20'], ports: [443], open: ['203.0.113.19'] }), 'guard off');
+});
+
+test('своё имя сайта у адреса: запись в Cloudflare, сертификат, имя в подписке; Hysteria2 остаётся с именем сервера', async () => {
+  const cfCalls = [], certs = [];
+  const more = { cf: { on: () => true, setA: async (d, ip) => { if (d.endsWith('.чужой.ru') || d === 'x.other.ru') throw new Error('Токен не видит зону домена ' + d); cfCalls.push(d + '=' + ip) } },
+    resolve: async (d) => d === 'x.other.ru' ? ['198.51.100.1'] : [], addrDomains: async (list, fresh) => { certs.push([list.join(','), fresh]); return fresh === 'bad.example.ru' ? 'Сертификат для bad.example.ru не выпущен' : '' } };
+  const s = setup({ reality: { pub: 'PUB', sid: 'ab' }, more }), id = (await s.api('POST', '/api/nodes', { kind: 'addr', ip: EXTRA, name: 'Швеция 2' })).body.node;
+  assert.deepEqual(s.nodes.state().addr_domain, { can: true, cf: false });
+  await s.api('PATCH', `/api/nodes/${id}`, { protos: ['vision', 'hy2'] });
+  assert.equal((await s.api('PATCH', `/api/nodes/${id}`, { domain: 'vpn.example.ru' })).code, 400, 'домен самого сервера занят');
+  assert.equal((await s.api('PATCH', `/api/nodes/${id}`, { domain: 'нет' })).code, 400);
+  const far = await s.api('PATCH', `/api/nodes/${id}`, { domain: 'x.other.ru' });
+  assert.equal(far.code, 400); assert.match(far.body.error, /должна указывать на 203.0.113.19, сейчас там 198.51.100.1/, 'зона не наша и запись смотрит не туда');
+  const bad = await s.api('PATCH', `/api/nodes/${id}`, { domain: 'bad.example.ru' });
+  assert.equal(bad.code, 400); assert.equal(s.nodes.state().addrs[0].domain, '', 'сертификат не вышел — имя не записано');
+  assert.equal(s.nodes.fwAddrs()[0].tcp.includes(80), true);
+  assert.equal((await s.api('PATCH', `/api/nodes/${id}`, { domain: 'SE2.Example.ru ' })).code, 200);
+  assert.deepEqual(cfCalls, ['bad.example.ru=' + EXTRA, 'se2.example.ru=' + EXTRA]); assert.deepEqual(certs.at(-1), ['se2.example.ru', 'se2.example.ru']);
+  assert.equal(s.nodes.state().addrs[0].domain, 'se2.example.ru');
+  await s.api('POST', `/api/kits/${s.kit}/lines`, { out: id, proto: 'vision' }); await s.api('POST', `/api/kits/${s.kit}/lines`, { out: id, proto: 'hy2' });
+  const u = s.users()[0], cfg = s.nodes.render(TPL, u, s.srv, { hy2: true });
+  const v = cfg[0].outbounds.find((o) => o.settings?.vnext), hy = cfg[1].outbounds.find((o) => o.protocol === 'hysteria');
+  assert.equal(v.settings.vnext[0].address, EXTRA);
+  assert.equal((v.streamSettings.realitySettings || v.streamSettings.tlsSettings).serverName, 'se2.example.ru');
+  assert.equal(hy.streamSettings.tlsSettings.serverName, 'vpn.example.ru', 'у Hysteria2 сертификат свой: имя сервера');
+  const links = s.nodes.linkList(u, s.srv);
+  assert.match(links[0].url, /@203.0.113.19:443?.*&sni=se2.example.ru&/); assert.match(links[1].url, /sni=vpn.example.ru/);
+  // убрали имя — снова имя сервера; убрали адрес с именем — список имён пересобран
+  assert.equal((await s.api('PATCH', `/api/nodes/${id}`, { domain: '' })).code, 200); assert.deepEqual(certs.at(-1), ['', '']);
+  assert.equal(s.nodes.render(TPL, u, s.srv, {})[0].outbounds.find((o) => o.settings?.vnext).streamSettings.realitySettings?.serverName ?? 'vpn.example.ru', 'vpn.example.ru');
 });
