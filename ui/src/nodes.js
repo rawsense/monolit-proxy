@@ -43,7 +43,7 @@
       return { ...old, out, via, proto, on: l.on ?? old.on ?? true, problem: '', name: String(l.name ?? old.name ?? '').trim() || (via ? `${nm(out)} через «${nm(via)}»` : e ? nm(out) : `${nm(oa ? out : 0)} ${PROTO[proto]}`) } }
     let m, extra = {}
     if (path === 'api/nodes' && method === 'POST' && b.kind === 'addr') {
-      const a = { id: ++demoId, kind: 'addr', name: b.name || b.ip, addr: b.ip, protos: [], open: false, live: true }
+      const a = { id: ++demoId, kind: 'addr', name: b.name || b.ip, addr: b.ip, protos: [], open: true, live: true }
       s.addrs.push(a); s.free_ips = s.free_ips.filter((x) => x !== b.ip); extra = { node: a.id }
     } else if ((m = /^api\/nodes\/(\d+)$/.exec(path)) && (s.addrs || []).some((a) => a.id === Number(m[1]))) {
       const a = s.addrs.find((x) => x.id === Number(m[1]))
@@ -254,7 +254,9 @@
   const label = (l) => !l.via && !l.out && l.proto === 'vision' && S().main?.reality ? PROTO.reality : PROTO[l.proto] || l.proto
   // порт входа — справа в каждой строке раскрытого списка протоколов (data-meta). e — нода, на которую приходит человек (0 — этот сервер)
   const portOf = (p, e) => { const [t, n] = (e && p === 'lave' ? ['UDP', node(e)?.lave_port] : (e ? S().node_ports : S().main?.ports)?.[p]) || []; return n ? `${t} ${n}` : '' }
-  const chain = (l) => `<span class="mp-chain"><span class="mp-hops">${l.via ? esc(nodeName(l.via)) + icon('arrow-right') + esc(nodeName(l.out)) : esc(nodeName(l.out))}</span><span class="badge badge-mono">${label(l)}</span>${l.problem ? `<span class="badge badge-warning" data-tip="${esc(l.problem)}">${l.starting ? 'запускается' : 'не работает'}</span>` : ''}</span>`
+  // подключение идёт на адрес сервера по UDP, а защита прямого входа на этом адресе не снята: чужие устройства не пройдут
+  const shut = (l) => { const a = !l.via && addr(l.out); return !!a && !l.problem && !!S().guard?.on && !a.open && ['hy2', 'basalt', 'lave', 'awg'].includes(l.proto) }
+  const chain = (l) => `<span class="mp-chain"><span class="mp-hops">${l.via ? esc(nodeName(l.via)) + icon('arrow-right') + esc(nodeName(l.out)) : esc(nodeName(l.out))}</span><span class="badge badge-mono">${label(l)}</span>${l.problem ? `<span class="badge badge-warning" data-tip="${esc(l.problem)}">${l.starting ? 'запускается' : 'не работает'}</span>` : shut(l) ? `<span class="badge badge-warning" data-tip="Вход по UDP на «${esc(nodeName(l.out))}» открыт только адресам из списка защиты">закрыт защитой</span>` : ''}</span>`
   const lineRow = (l) => `<div class="alist-row mp-line${l.on ? '' : ' is-off'}" data-id="${l.id}">
       <button type="button" class="icon-btn icon-btn-sm mp-grip" aria-label="Переместить «${esc(l.name)}»">${icon('grip-vertical')}</button>
       <button type="button" class="mp-line-open"><b>${named(l.name)}</b>${chain(l)}</button>

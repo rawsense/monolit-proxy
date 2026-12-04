@@ -674,7 +674,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
         await h.look?.();
         const ip = String(nb.ip || '').trim(), free = freeIps();
         if (!free.includes(ip)) return bad(free.length ? 'Выберите адрес из списка' : 'Свободных адресов на сервере нет');
-        const id = Number(db.prepare("INSERT INTO nodes (name, kind, addr, protos, priv, pub, sid, link_uuid, created_at) VALUES (?, 'addr', ?, '[]', '', '', '', '', ?)").run(cleanName(nb.name, 24) || ip, ip, now()).lastInsertRowid);
+        const id = Number(db.prepare("INSERT INTO nodes (name, kind, addr, protos, open, priv, pub, sid, link_uuid, created_at) VALUES (?, 'addr', ?, '[]', 1, '', '', '', '', ?)").run(cleanName(nb.name, 24) || ip, ip, now()).lastInsertRowid);
         const err = await fw(() => db.prepare('DELETE FROM nodes WHERE id = ?').run(id)); if (err) return bad(err);
         log(`адрес ${ip} добавлен в серверы`); return ok({ node: id }, false);
       }
