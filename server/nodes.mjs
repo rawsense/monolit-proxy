@@ -1,4 +1,8 @@
-// Ноды и наборы подключений.
+// Серверы и наборы подключений.
+// Кроме нод, в списке серверов бывает «адрес» — ещё один IP этого же сервера (kind = 'addr'). Агента и Xray у него нет:
+// людей на нём принимают входы самого сервера. У адреса свой список протоколов: что на нём принимается, то снаружи
+// и открыто (guard.mjs, agent.sh addrs), остальное закрыто. В наборе адрес выбирается как сервер; подключение на нём —
+// обычное подключение этого сервера, только клиент идёт на этот IP, а имя сайта в рукопожатии прежнее.
 // Нода — второй сервер с Xray и агентом: ставится одной командой, сама раз в 30 секунд приходит сюда за конфигом
 // и приносит трафик. Роли у ноды нет: чем она работает, решает подключение в наборе.
 // Подключение: сервер (out, 0 — этот сервер), мост (via, 0 — без моста), протокол. Человек подключается ко входу —
@@ -75,7 +79,7 @@ const PAGE = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta n
 <body><form onsubmit="event.preventDefault();this.querySelector('p').textContent='Неверный логин или пароль'"><h1>Вход</h1><input placeholder="Логин" autocomplete="username"><input type="password" placeholder="Пароль" autocomplete="current-password"><button>Войти</button><p></p></form></body></html>
 `;
 
-export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, exits }) {
+export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, exits, net = () => null }) {
   const WG = (k) => k === 'awg' || k === 'lave';   // не входы основного Xray: отдельные службы (AmneziaWG и Lave)
   // входы этого сервера: что нашлось в конфиге Xray, плюс AmneziaWG, если он включён
   const detect = () => ({ ...xray.detect(), ...(awg?.ready() ? { awg: { port: awg.conf().port } } : {}), ...(lave?.ready() ? { lave: { port: lave.conf().port } } : {}), ...(server().basalt ? { basalt: server().basalt } : {}) });
@@ -110,7 +114,11 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
   // Lave на ноде: порт, сертификат и его отпечаток (JSON); пусто — на этой ноде Lave ещё не понадобился
   if (!db.prepare('PRAGMA table_info(nodes)').all().some((c) => c.name === 'lave')) db.exec("ALTER TABLE nodes ADD COLUMN lave TEXT NOT NULL DEFAULT ''");
   if (!db.prepare('PRAGMA table_info(nodes)').all().some((c) => c.name === 'udp')) db.exec("ALTER TABLE nodes ADD COLUMN udp TEXT NOT NULL DEFAULT 'hy2'");
-  for (const r of db.prepare("SELECT id FROM nodes WHERE xhttp_path = ''").all()) db.prepare('UPDATE nodes SET xhttp_path = ? WHERE id = ?').run(xhPath(), r.id);
+  // адрес этого сервера в списке серверов: kind 'addr', protos — что на нём принимается, open — вход по UDP открыт всем
+  if (!db.prepare('PRAGMA table_info(nodes)').all().some((c) => c.name === 'kind')) db.exec("ALTER TABLE nodes ADD COLUMN kind TEXT NOT NULL DEFAULT ''");
+  if (!db.prepare('PRAGMA table_info(nodes)').all().some((c) => c.name === 'protos')) db.exec("ALTER TABLE nodes ADD COLUMN protos TEXT NOT NULL DEFAULT '[]'");
+  if (!db.prepare('PRAGMA table_info(nodes)').all().some((c) => c.name === 'open')) db.exec('ALTER TABLE nodes ADD COLUMN open INTEGER NOT NULL DEFAULT 0');
+  for (const r of db.prepare("SELECT id FROM nodes WHERE xhttp_path = '' AND kind = ''").all()) db.prepare('UPDATE nodes SET xhttp_path = ? WHERE id = ?').run(xhPath(), r.id);
   // как подписка называется в приложениях и куда ведёт кнопка «Поддержка»: пусто — имя сервера и общая ссылка
   if (!db.prepare('PRAGMA table_info(kits)').all().some((c) => c.name === 'title')) db.exec("ALTER TABLE kits ADD COLUMN title TEXT NOT NULL DEFAULT ''");
   if (!db.prepare('PRAGMA table_info(kits)').all().some((c) => c.name === 'support_url')) db.exec("ALTER TABLE kits ADD COLUMN support_url TEXT NOT NULL DEFAULT ''");
@@ -126,7 +134,14 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
   }
 
   const online = new Map();   // id ноды → { at, ips: { id человека: { ip: время } } }
-  const all = () => db.prepare('SELECT * FROM nodes ORDER BY id').all();
+  const all = () => db.prepare("SELECT * FROM nodes WHERE kind = '' ORDER BY id").all();       // ноды
+  const addrs = () => db.prepare("SELECT * FROM nodes WHERE kind = 'addr' ORDER BY id").all();   // адреса этого сервера
+  const isAddr = (n) => n?.kind === 'addr';
+  const addrProtos = (a) => [].concat(J(a?.protos, [])).filter((p) => LOCAL.includes(p));
+  const boundIp = (svc) => { try { return svc?.conf().ip || '' } catch { return '' } };   // свой адрес службы (Lave, AmneziaWG)
+  // адрес есть на сервере (пока адреса сервера неизвестны — считаем, что есть) и протокол на нём принимается
+  const addrLive = (a) => { const ips = net()?.ips; return !ips?.length || ips.includes(a.addr) };
+  const addrServes = (a, p) => addrProtos(a).includes(p) && (p !== 'lave' || !boundIp(lave) || boundIp(lave) === a.addr) && (p !== 'awg' || !boundIp(awg) || boundIp(awg) === a.addr);
   const byId = (id) => db.prepare('SELECT * FROM nodes WHERE id = ?').get(Number(id) || 0);
   const joined = (n) => !!(n && n.key_hash && n.addr);
   const tls = (n) => !!n?.domain && J(n.info, {}).cert === n.domain;   // домен задан, и нода сообщила, что сертификат на него есть
@@ -139,7 +154,9 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
   db.prepare('UPDATE users SET kit_id = ? WHERE kit_id NOT IN (SELECT id FROM kits)').run(defKit().id);
   const linesOf = (kitId) => db.prepare('SELECT * FROM kit_lines WHERE kit_id = ? ORDER BY pos, id').all(kitId);
   const linesOn = () => db.prepare('SELECT * FROM kit_lines WHERE enabled = 1').all();
-  const entry = (l) => l.via || l.out;
+  // адрес этого сервера, на который ведёт подключение; такое подключение — вход этого сервера (entry = 0)
+  const addrOf = (l) => { const n = !l.via && l.out ? byId(l.out) : null; return isAddr(n) ? n : null };
+  const entry = (l) => addrOf(l) ? 0 : l.via || l.out;
 
   // Работает ли подключение сейчас: вход есть и подключён, следующий сервер тоже
   // Lave на ноде — отдельная служба, как на этом сервере: домен ей не нужен, идут к ней по адресу ноды.
@@ -148,7 +165,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
   const laveSet = (l, d = detect()) => { const e = entry(l), en = e && byId(e); return !!en && l.proto === 'lave' && joined(en) && !!nodeLave(en) && !selfAddr(en.addr, ownCached()) && (!l.via || (l.out ? joined(byId(l.out)) : !!d.vision)) };
   function usable(l, d = detect()) {
     const e = entry(l);
-    if (!e) return LOCAL.includes(l.proto) && !!d[l.proto];
+    if (!e) { const a = addrOf(l); return LOCAL.includes(l.proto) && !!d[l.proto] && (!a || (addrLive(a) && addrServes(a, l.proto))) }
     const en = byId(e); if (!joined(en)) return false;
     if (l.proto === 'lave') return laveSet(l, d) && !!J(en.info, {}).lave;
     if (l.proto === 'hy2' && en.udp === 'basalt') return false;
@@ -160,7 +177,11 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
   const whyNot = (l, d) => {
     if (usable(l, d)) return '';
     const e = entry(l);
-    if (!e) return 'На этом сервере выключен такой вход';
+    if (!e) {
+      const a = addrOf(l);
+      if (a && d[l.proto]) return !addrLive(a) ? 'Этого адреса больше нет на сервере' : !addrProtos(a).includes(l.proto) ? `На адресе «${a.name}» ${PROTO[l.proto]} выключен` : `${PROTO[l.proto]} привязан к другому адресу сервера`;
+      return 'На этом сервере выключен такой вход';
+    }
     if (!joined(byId(e))) return 'Нода ещё не подключилась';
     if (l.proto === 'lave') {
       const en = byId(e), i = J(en.info, {});
@@ -230,9 +251,21 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
   // opts.awg — клиент понимает AmneziaWG внутри JSON (monolit client); остальным такой конфиг не отдаём: он бы у них не заработал.
   // opts.hy2 — то же для Hysteria2, но причина другая: monolit client начинает соединение QUIC как Chrome, остальные —
   // как библиотека quic-go. Чужой клиент на том же порту выдаёт сервер, поэтому Hysteria2 получает только свой
+  // Подключение на адресе сервера: клиент идёт на этот IP, имя сайта в рукопожатии остаётся доменом сервера.
+  // Запасной путь Basalt по TCP есть, только если на адресе принимается XHTTP
+  function readdress(cfg, a, srv) {
+    const fix = (ob) => {
+      const v = ob.settings?.vnext?.[0]; if (v) v.address = a.addr;
+      if (ob.protocol === 'hysteria' && ob.settings?.address) ob.settings.address = a.addr;
+      for (const p of ob.settings?.peers || []) if (p.endpoint) p.endpoint = `${a.addr}:${String(p.endpoint).split(':').pop()}`;
+      const t = ob.streamSettings?.tlsSettings; if (t && !t.serverName) t.serverName = srv.domain;
+    };
+    for (const ob of cfg.outbounds || []) if (ob.settings?.vnext || ob.settings?.peers || (ob.protocol === 'hysteria' && ob.settings?.address)) fix(ob);
+    if (cfg.basalt?.tcp) { if (addrProtos(a).includes('xhttp')) fix(cfg.basalt.tcp); else cfg.basalt = {} }
+  }
   function render(parsed, u, srv, opts = {}) {
     const out = [];
-    for (const l of forUser(u)) {
+    for (const l of forUser(u)) { const from = out.length, ad = addrOf(l); try {
       const e = entry(l), n = e && byId(e);
       if (l.proto === 'hy2' && !opts.hy2) continue;
       if (l.proto === 'basalt') {
@@ -286,13 +319,13 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
         v.address = n.addr; v.port = 443;
         ob.streamSettings = realityStream(sni(n), srv.fp || 'firefox', n);
       } }));
-    }
+    } finally { if (ad) for (let i = from; i < out.length; i++) readdress(out[i], ad, srv) } }
     return out;
   }
   // own — подключение только для monolit client (AmneziaWG, Hysteria2): в админке ссылка видна, в подписку ссылками не идёт
   function linkList(u, srv) {
     const fp = srv.fp || 'firefox', d = srv.domain, out = [], push = (l, url) => out.push({ name: l.name, proto: !entry(l) && l.proto === 'vision' && srv.reality ? PROTO.reality : PROTO[l.proto], url, ...(l.proto === 'hy2' ? { own: true } : {}) });
-    for (const l of forUser(u)) {
+    for (const l of forUser(u)) { const from = out.length, ad = addrOf(l); try {
       const e = entry(l), n = e && byId(e), name = encodeURIComponent(l.name), lu = lineUser(u, l);
       // AmneziaWG: ссылка vpn:// для приложения AmneziaVPN. В общий список ссылок подписки она не идёт: другие приложения её не понимают
       if (!e && l.proto === 'awg') { const url = awg.vpnLink(u, l.name); if (url) out.push({ name: l.name, proto: PROTO.awg, url, own: true }); continue }
@@ -305,7 +338,10 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
       else if (l.proto === 'vision') push(l, `vless://${lu.uuid}@${d}:${srv.ports.vision}?encryption=none&security=tls&type=tcp&flow=xtls-rprx-vision&sni=${d}&fp=${fp}#${name}`);
       else if (l.proto === 'xhttp' && srv.xhttpPath) push(l, `vless://${lu.uuid}@${d}:443?encryption=none&security=tls&type=xhttp&mode=stream-up&path=%2F${encodeURIComponent(srv.xhttpPath)}&sni=${d}&fp=${fp}&alpn=h2#${name}`);
       else if (l.proto === 'hy2') push(l, `hysteria2://${encodeURIComponent(lu.hy2)}@${d}:${srv.ports.hy2}?sni=${d}&alpn=h3#${name}`);
-    }
+    } finally {
+      // на адресе сервера: в ссылке его IP, имя сайта (sni) прежнее. Ссылку AmneziaWG собирает сама служба со своим адресом
+      if (ad) for (let i = out.length - 1; i >= from; i--) { if (out[i].proto === PROTO.awg) { if (boundIp(awg) !== ad.addr) out.splice(i, 1) } else out[i].url = out[i].url.replace(`@${d}:`, () => `@${ad.addr}:`) }
+    } }
     return out;
   }
   const links = (u, srv) => linkList(u, srv).filter((x) => !x.own).map((x) => x.url);
@@ -465,6 +501,28 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
     lave.needStocks(users().filter((u) => forUser(u).some((l) => entry(l) && l.proto === 'lave')));
   }
 
+  // Что открыто снаружи на каждом адресе сервера: порты отмеченных протоколов. Порт службы, привязанной к этому адресу
+  // своей настройкой (Lave, AmneziaWG), открыт всегда: иначе добавление адреса в список закрыло бы работающий вход
+  function fwAddrs() {
+    const d = detect();
+    return addrs().filter(addrLive).map((a) => {
+      const ps = addrProtos(a), tcp = new Set(), udp = new Set();
+      if (ps.includes('vision') && d.vision) tcp.add(d.vision.port || 443);
+      if (ps.includes('xhttp') && d.xhttp) tcp.add(443);
+      if (ps.includes('hy2') && d.hy2) udp.add(d.hy2.port || 443);
+      if (ps.includes('basalt') && d.basalt) udp.add(d.basalt.port || 443);
+      if ((ps.includes('awg') || boundIp(awg) === a.addr) && d.awg?.port) udp.add(d.awg.port);
+      if ((ps.includes('lave') || boundIp(lave) === a.addr) && d.lave?.port) udp.add(d.lave.port);
+      return { ip: a.addr, tcp: [...tcp], udp: [...udp], open: !!a.open };
+    });
+  }
+  // адреса сервера, которые ещё можно добавить: внешние, не основные, не занятые другой строкой
+  function freeIps() {
+    const n = net(); if (!n?.ips) return [];
+    const used = new Set([...(n.main || []), ...db.prepare("SELECT addr FROM nodes WHERE addr != ''").all().map((x) => x.addr)]);
+    return n.ips.filter((ip) => isV4(ip) && !PRIVATE_V4.test(ip) && !used.has(ip));
+  }
+
   // ---------- служба Lave ноды ----------
   // Сборка лежит рядом со сборками ворот. Нода качает её, настройки и запасы форм через основной сервер; подписей две:
   // сборки и настроек с запасами — чтобы из-за нового человека нода не качала сборку заново
@@ -554,6 +612,9 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
       nodes: all().map((n) => { const i = J(n.info, {}), on = online.get(n.id);
         return { id: n.id, name: n.name, addr: n.addr, mask: n.mask, domain: n.domain, ru_direct: !!n.ru_direct, udp: n.udp === 'basalt' ? 'basalt' : 'hy2', gate: !!i.gate, lave: !!i.lave, lave_port: nodeLave(n)?.port || 0, tls: tls(n), cert_err: n.domain && !tls(n) ? i.cert_err || '' : '', old_agent: joined(n) && !!n.seen_at && !!i.xray && !(i.v >= 2), joined: joined(n), waiting: !!n.join_hash, seen: n.seen_at, up: joined(n) && t - n.seen_at < SEEN, xray: i.xray || '', load: i.load || '', xray_ok: i.active !== false, err: i.err || '',
           online: on && t - on.at < SEEN ? Object.keys(on.ips).length : 0, day: dayBytes(n.id) } }),
+      // адреса этого сервера — в том же списке серверов, с пометкой kind: набор выбирает их как сервер
+      addrs: addrs().map((a) => ({ id: a.id, kind: 'addr', name: a.name, addr: a.addr, protos: addrProtos(a), open: !!a.open, live: addrLive(a) })),
+      free_ips: freeIps(),
       gate_ready: gateReady(),
       sub_hosts: subHosts(),
       kits: kits().map((k) => ({ id: k.id, name: k.name, title: k.title, support_url: k.support_url, sub_via: k.sub_via || '', sub_host: subHost(k), is_default: k.id === def.id, users: count.filter((c) => c.kit_id === k.id || (k.id === def.id && !kits().some((x) => x.id === c.kit_id))).reduce((s, c) => s + c.n, 0),
@@ -583,10 +644,14 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
     if (out && !byId(out)) return { error: 'Нет такого сервера' };
     if (via && !byId(via)) return { error: 'Нет такой ноды для моста' };
     if (via && via === out) return { error: 'Мост и сервер должны быть разными' };
-    const e = via || out, want = b.proto ?? old?.proto;
+    const oa = out && isAddr(byId(out)) ? byId(out) : null;
+    if (via && isAddr(byId(via))) return { error: 'Мостом может быть только нода' };
+    if (oa && via) return { error: 'К адресу этого сервера мост не нужен' };
+    if (oa && !addrProtos(oa).length) return { error: `На адресе «${oa.name}» не включён ни один протокол` };
+    const e = oa ? 0 : via || out, want = oa && !addrProtos(oa).includes(b.proto ?? old?.proto) ? addrProtos(oa)[0] : b.proto ?? old?.proto;
     const proto = e ? (want === 'lave' ? 'lave' : NODE_TLS.includes(want) && byId(e).domain ? want : want === 'xhttp' ? 'xhttp' : 'reality') : LOCAL.includes(want) ? want : 'vision';
     const nm = (id) => id ? byId(id).name : server().name;
-    const name = cleanName(b.name ?? old?.name, 40) || (via ? `${nm(out)} через «${nm(via)}»` : e ? nm(out) : `${nm(0)} ${PROTO[proto]}`);
+    const name = cleanName(b.name ?? old?.name, 40) || (via ? `${nm(out)} через «${nm(via)}»` : e ? nm(out) : `${nm(oa ? out : 0)} ${PROTO[proto]}`);
     const x = exits.pick(b, old); if (x.error) return x;
     return { out, via, proto, name, ...x, exit_id: WG(proto) && !e ? 0 : x.exit_id };   // на ноде Lave ведёт людей теми же путями, что её Xray: выход задать можно
   }
@@ -598,8 +663,19 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
     const M = req.method, ok = async (extra = {}, full = true) => { if (full) { await prepLave(); await h.sync() } return h.json(res, 200, { ...extra, ...h.state() }) };
     const bad = (error, code = 400) => h.json(res, code, { error });
     let m;
+    // правила файрвола по адресам ставит помощник; не поставил — изменение не сохраняется
+    const fw = async (undo) => { const r = await (h.firewall?.() ?? { ok: true }); if (r.ok === false) { undo(); return r.error || 'Помощник на сервере не ответил' } return '' };
     if (path === '/api/nodes' && M === 'POST') {
-      const name = cleanName((await h.readBody(req)).name, 24); if (!name) return bad('Нужно название');
+      const nb = await h.readBody(req);
+      if (nb.kind === 'addr') {   // ещё один адрес этого сервера
+        await h.look?.();
+        const ip = String(nb.ip || '').trim(), free = freeIps();
+        if (!free.includes(ip)) return bad(free.length ? 'Выберите адрес из списка' : 'Свободных адресов на сервере нет');
+        const id = Number(db.prepare("INSERT INTO nodes (name, kind, addr, protos, priv, pub, sid, link_uuid, created_at) VALUES (?, 'addr', ?, '[]', '', '', '', '', ?)").run(cleanName(nb.name, 24) || ip, ip, now()).lastInsertRowid);
+        const err = await fw(() => db.prepare('DELETE FROM nodes WHERE id = ?').run(id)); if (err) return bad(err);
+        log(`адрес ${ip} добавлен в серверы`); return ok({ node: id }, false);
+      }
+      const name = cleanName(nb.name, 24); if (!name) return bad('Нужно название');
       if (!server().domain) return bad('Сначала задайте домен сервера в разделе «Адрес»');
       const k = newKeys(), tok = token(12);
       const id = db.prepare('INSERT INTO nodes (name, join_hash, priv, pub, sid, link_uuid, xhttp_path, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(name, sha(tok), k.priv, k.pub, k.sid, newUuid(), xhPath(), now()).lastInsertRowid;
@@ -608,6 +684,20 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
     if ((m = /^\/api\/nodes\/(\d+)(\/token)?$/.exec(path))) {
       const n = byId(m[1]); if (!n) return bad('Нет такой ноды', 404);
       if (m[2] && M === 'POST') { const tok = token(12); db.prepare('UPDATE nodes SET join_hash = ? WHERE id = ?').run(sha(tok), n.id); return ok({ command: command(tok) }, false) }
+      if (isAddr(n)) {
+        if (m[2]) return bad('Нет такого действия', 404);
+        if (M === 'PATCH') {
+          const b = await h.readBody(req), name = b.name !== undefined ? cleanName(b.name, 24) || n.name : n.name;
+          const protos = b.protos !== undefined ? LOCAL.filter((p) => [].concat(b.protos).includes(p)) : addrProtos(n), open = b.open !== undefined ? (b.open ? 1 : 0) : n.open;
+          db.prepare('UPDATE nodes SET name = ?, protos = ?, open = ? WHERE id = ?').run(name, JSON.stringify(protos), open, n.id);
+          const err = await fw(() => db.prepare('UPDATE nodes SET name = ?, protos = ?, open = ? WHERE id = ?').run(n.name, n.protos, n.open, n.id)); if (err) return bad(err);
+          return ok();
+        }
+        if (M === 'DELETE') {
+          db.prepare('DELETE FROM kit_lines WHERE out = ?').run(n.id); db.prepare('DELETE FROM nodes WHERE id = ?').run(n.id);
+          await h.firewall?.(); log(`адрес ${n.addr} убран из серверов`); return ok();
+        }
+      }
       if (!m[2] && M === 'PATCH') {
         const b = await h.readBody(req), name = b.name !== undefined ? cleanName(b.name, 24) || n.name : n.name, mask = b.mask !== undefined ? cleanHost(b.mask) : n.mask;
         if (!mask) return bad('Сайт для маскировки выглядит так: ya.ru');
@@ -683,5 +773,5 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
     return bad('Нет такого действия', 404);
   }
 
-  return { kindsOn, userKinds, linkClients, exitGroups, userKeys, ensureLinks, render, links, linkList, onlineMap, http, api, state, kitOf, defKit, pickKit, nodeConfig, usable, wantsAwg, wantsLave, mirrors, subHost, announced, all: () => all().map((n) => ({ ...n, info: J(n.info, {}) })), joined };
+  return { kindsOn, userKinds, linkClients, exitGroups, userKeys, ensureLinks, render, links, linkList, onlineMap, http, api, state, kitOf, defKit, pickKit, nodeConfig, usable, wantsAwg, wantsLave, fwAddrs, mirrors, subHost, announced, all: () => all().map((n) => ({ ...n, info: J(n.info, {}) })), joined };
 }

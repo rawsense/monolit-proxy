@@ -70,11 +70,11 @@ const awg = createAwg({ db, log, agent, domain: () => getSetting(db, 'domain'), 
 const lave = createLave({ db, log, agent, domain: () => getSetting(db, 'domain'), outIp: () => getSetting(db, 'out_ip', ''), onReady: () => { queueSync({ full: true }) } });
 const exits = createExits({ db, log });
 const cf = createCf({ db, log });   // A-запись домена в Cloudflare: меняется сама при переводе VPN на другой адрес
-const nodes = createNodes({ db, xray, log, dayOf, server: serverCtx, users, awg, lave, exits });
+const nodes = createNodes({ db, xray, log, dayOf, server: serverCtx, users, awg, lave, exits, net: () => netNow && { ips: netNow.ips || [], main: [netNow.ip1, ip2()].filter(Boolean) } });
 // прямой вход по UDP (Hysteria2, AmneziaWG этого сервера) только с адресов из списка и с нод: guard.mjs
 const guard = createGuard({ get: (k) => getSetting(db, k, ''), set: (k, v) => setSetting(db, k, v), agent, own: ownAddrs, log: (m) => log(m),
   ports: () => { const d = xray.detect(), out = []; if (d.hy2?.port) out.push(d.hy2.port); const bs = mgr.basalt(); if (bs && !out.includes(bs.port)) out.push(bs.port); try { if (awg.ready()) out.push(awg.conf().port) } catch {} try { if (lave.ready()) out.push(lave.conf().port) } catch {} return out },
-  nodes: () => db.prepare("SELECT addr FROM nodes WHERE addr != ''").all().map((n) => n.addr) });
+  nodes: () => db.prepare("SELECT addr FROM nodes WHERE addr != '' AND kind = ''").all().map((n) => n.addr), addrs: () => nodes.fwAddrs() });
 let guardVisitor = '';   // адрес того, кто открыл админку: его предлагаем добавить в список
 exits.migrate();
 xray.linkClients = nodes.linkClients;
@@ -577,7 +577,7 @@ async function adminApi(req, res, path) {
   }
   if (!authed(req)) return json(res, 401, { error: 'Нужно войти' });
   const m = /^\/api\/users\/(\d+)(\/[a-z-]+)?$/.exec(path);
-  if (/^\/api\/(nodes|kits|lines)(\/|$)/.test(path)) return nodes.api(req, res, path, { json, readBody, state: stateForAdmin, sync: () => queueSync({ full: true }), resolve: resolve4 });
+  if (/^\/api\/(nodes|kits|lines)(\/|$)/.test(path)) return nodes.api(req, res, path, { json, readBody, state: stateForAdmin, sync: () => queueSync({ full: true }), resolve: resolve4, look: () => netLook().catch(() => null), firewall: () => guard.apply(true) });
 
   if (path === '/api/logout' && req.method === 'POST') { db.prepare('DELETE FROM sessions WHERE token = ?').run(cookie(req).mp_s); return send(res, 200, '{}', { 'set-cookie': `mp_s=; Path=${ADMIN}; Max-Age=0` }); }
   if (path === '/api/state' && req.method === 'GET') { guardVisitor = ipOf(req); return json(res, 200, stateForAdmin()); }
@@ -964,6 +964,8 @@ http.listen(Number(PORT), HOST, async () => {
   await queueSync({ full: true });
   // таймеры ставим до разбора установки: если он споткнётся, сверка и проверки всё равно пойдут
   // правила фаервола не переживают перезагрузку сервера, а порты и адреса нод меняются: ставим при запуске и сверяем
+  // адреса сервера нужны списку серверов (какие адреса ещё свободны, не пропал ли добавленный)
+  if (!netNow) await netLook().catch(() => {});
   guard.apply(true).catch((e) => log('прямой вход по UDP:', e.message)); setInterval(() => guard.apply().catch(() => {}), 5 * 60_000);
   setInterval(() => reconcile(), 5 * 60_000);
   setInterval(() => alerts().catch((e) => log('уведомления:', e.message)), 60_000);

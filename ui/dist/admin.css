@@ -3162,11 +3162,12 @@ h1, h2, h3, h4, p { margin: 0 }
   .mp-table:not(.mp-nd-table) th:nth-child(3) { width: 20% }
   .mp-table:not(.mp-nd-table) th:nth-child(4) { width: 18% }
   .mp-table:not(.mp-nd-table) th:nth-child(5) { width: 14%; text-align: right }
-  .mp-nd-table th:nth-child(1) { width: 30% }
-  .mp-nd-table th:nth-child(2) { width: 22% }
-  .mp-nd-table th:nth-child(3) { width: 22% }
-  .mp-nd-table th:nth-child(4) { width: 12% }
-  .mp-nd-table th:nth-child(5) { width: 14% }
+  .mp-nd-table th:nth-child(1) { width: 26% }
+  .mp-nd-table th:nth-child(2) { width: 12% }
+  .mp-nd-table th:nth-child(3) { width: 20% }
+  .mp-nd-table th:nth-child(4) { width: 20% }
+  .mp-nd-table th:nth-child(5) { width: 10% }
+  .mp-nd-table th:nth-child(6) { width: 12% }
   .mp-table:not(.mp-nd-table) tbody td:last-child { text-align: right }
   .mp-table tbody :is(th, td) { height: 60px; padding-top: 0; padding-bottom: 0; overflow: hidden; text-overflow: ellipsis }
   /* текст заголовка в 20 px от верха карточки, как от боков (8 поле + 12) */
@@ -3594,3 +3595,8 @@ a.hm-li:focus-visible { outline-color: var(--focus) }
 .mp-flags-none { padding: var(--sp-2) }
 .mp-flags .menu-item > :is(.mp-flags-f, .mp-flags-no) { flex: none }
 .mp-flags .menu-item > :is(.mp-flags-f, .mp-flags-no) { width: 20px; text-align: center }
+
+/* карточка адреса сервера: что на нём принимается — строками с переключателем и портом справа */
+.mp-ad-protos { display: grid; gap: 10px; padding: 4px 0 }
+.mp-ad-protos .choice { justify-content: space-between }
+.mp-ad-protos .mp-ad-port { margin-left: auto; padding-left: 16px; color: var(--text-secondary); font-size: var(--fs-sm) }

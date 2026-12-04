@@ -126,13 +126,15 @@ case "$cmd" in
     guard_drop() { local t; for t in iptables ip6tables; do command -v $t >/dev/null || continue
       $t -t raw -D PREROUTING -j $g 2>/dev/null; $t -t raw -F $g 2>/dev/null; $t -t raw -X $g 2>/dev/null; done; }
     [ "$a1" = off ] && { guard_drop; fin 0; }
-    [[ "$a1" =~ ^[0-9]{1,5}(,[0-9]{1,5}){0,7}$ ]] && [[ "$a2" =~ ^[0-9./,]{7,1500}$ ]] && [ -z "$rest" ] || fin 2
+    # третий аргумент — адреса этого сервера, вход на которые открыт всем (строка адреса в «Серверах»)
+    [[ "$a1" =~ ^[0-9]{1,5}(,[0-9]{1,5}){0,7}$ ]] && [[ "$a2" =~ ^[0-9./,]{7,1500}$ ]] && { [ -z "$rest" ] || [[ "$rest" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(,[0-9]{1,3}(\.[0-9]{1,3}){3}){0,15}$ ]]; } || fin 2
     command -v iptables >/dev/null || { echo "На сервере нет iptables"; fin 1; }
     IFS=, read -ra ips <<<"$a2"
     for ip in "${ips[@]}"; do [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$ ]] || fin 2; done
     iptables -t raw -N $g 2>/dev/null; iptables -t raw -F $g || { echo "iptables: таблица raw недоступна"; fin 1; }
     iptables -t raw -A $g -i lo -j RETURN
     for ip in 127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 "${ips[@]}"; do iptables -t raw -A $g -s "$ip" -j RETURN || { guard_drop; echo "iptables не принял адрес $ip"; fin 1; }; done
+    if [ -n "$rest" ]; then IFS=, read -ra opens <<<"$rest"; for ip in "${opens[@]}"; do iptables -t raw -A $g -d "$ip" -j RETURN || { guard_drop; echo "iptables не принял адрес $ip"; fin 1; }; done; fi
     iptables -t raw -A $g -p udp -m multiport --dports "$a1" -j DROP || { guard_drop; echo "iptables не принял порты"; fin 1; }
     iptables -t raw -C PREROUTING -j $g 2>/dev/null || iptables -t raw -I PREROUTING -j $g || { guard_drop; fin 1; }
     if command -v ip6tables >/dev/null && ip6tables -t raw -L -n >/dev/null 2>&1; then
@@ -140,6 +142,29 @@ case "$cmd" in
       ip6tables -t raw -A $g -i lo -j RETURN; ip6tables -t raw -A $g -p udp -m multiport --dports "$a1" -j DROP
       ip6tables -t raw -C PREROUTING -j $g 2>/dev/null || ip6tables -t raw -I PREROUTING -j $g
     fi
+    fin 0 ;;
+  addrs)   # addrs off | addrs IP:TCP:UDP+IP:TCP:UDP — что открыто снаружи на дополнительных адресах сервера (server/guard.mjs)
+    # На таком адресе принимается только названное: порты TCP и UDP через запятую, «-» — никаких. Остальное на него
+    # отбрасывается. Ответы на соединения, начатые самим сервером с этого адреса (адрес выхода), и ping проходят.
+    # Цепочка в mangle PREROUTING: после учёта соединений и до подмены адресов Docker (AmneziaWG в контейнере)
+    g=MONOLIT_ADDR
+    addrs_drop() { iptables -t mangle -D PREROUTING -j $g 2>/dev/null; iptables -t mangle -F $g 2>/dev/null; iptables -t mangle -X $g 2>/dev/null; }
+    [ "$a1" = off ] && { addrs_drop; fin 0; }
+    [[ "$a1" =~ ^[0-9.,:+-]{11,1500}$ ]] && [ -z "$a2" ] || fin 2
+    command -v iptables >/dev/null || { echo "На сервере нет iptables"; fin 1; }
+    IFS=+ read -ra list <<<"$a1"
+    for e in "${list[@]}"; do [[ "$e" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}:(-|[0-9]{1,5}(,[0-9]{1,5}){0,7}):(-|[0-9]{1,5}(,[0-9]{1,5}){0,7})$ ]] || fin 2; done
+    iptables -t mangle -N $g 2>/dev/null; iptables -t mangle -F $g || { echo "iptables: таблица mangle недоступна"; fin 1; }
+    iptables -t mangle -A $g -i lo -j RETURN
+    for e in "${list[@]}"; do
+      IFS=: read -r ip tcp udp <<<"$e"
+      iptables -t mangle -A $g -d "$ip" -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN || { addrs_drop; echo "iptables: нет учёта соединений (conntrack)"; fin 1; }
+      iptables -t mangle -A $g -d "$ip" -p icmp -j RETURN
+      [ "$tcp" = - ] || iptables -t mangle -A $g -d "$ip" -p tcp -m multiport --dports "$tcp" -j RETURN || { addrs_drop; echo "iptables не принял порты TCP"; fin 1; }
+      [ "$udp" = - ] || iptables -t mangle -A $g -d "$ip" -p udp -m multiport --dports "$udp" -j RETURN || { addrs_drop; echo "iptables не принял порты UDP"; fin 1; }
+      iptables -t mangle -A $g -d "$ip" -j DROP || { addrs_drop; echo "iptables не принял адрес $ip"; fin 1; }
+    done
+    iptables -t mangle -C PREROUTING -j $g 2>/dev/null || iptables -t mangle -I PREROUTING -j $g || { addrs_drop; fin 1; }
     fin 0 ;;
   port-free)   # свободен ли порт (для SOCKS)
     num "$a1" || fin 2

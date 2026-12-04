@@ -65,7 +65,7 @@
     <a class="side-item" href="#" data-page="users"><i data-lucide="users"></i><span class="side-tx">Пользователи</span><span class="side-count" id="mp-count-all">0</span></a>
     <a class="side-item" href="#" data-page="subs"><i data-lucide="list-checks"></i><span class="side-tx">Подписки</span></a>
     <div class="side-label"><span class="side-tx">Сеть</span></div>
-    <a class="side-item" href="#" data-page="nodes"><i data-lucide="waypoints"></i><span class="side-tx">Ноды</span><span class="side-count" id="nd-count">1</span><span class="side-dot" id="nd-dot" hidden></span></a>
+    <a class="side-item" href="#" data-page="nodes"><i data-lucide="waypoints"></i><span class="side-tx">Серверы</span><span class="side-count" id="nd-count">1</span><span class="side-dot" id="nd-dot" hidden></span></a>
     <a class="side-item" href="#" data-page="routes"><i data-lucide="route"></i><span class="side-tx">Маршруты</span></a>
     <a class="side-item" href="#" data-page="exits"><i data-lucide="door-open"></i><span class="side-tx">Выходы</span></a>
     <a class="side-item" href="#" data-page="proto"><i data-lucide="network"></i><span class="side-tx">Протоколы</span></a>
@@ -100,7 +100,7 @@
     </div>
 
     <section class="hm-card" aria-labelledby="hm-srv-t">
-      <div class="hm-h"><h2 id="hm-srv-t">Серверы</h2><a class="link" href="#" data-go="nodes">Все ноды</a></div>
+      <div class="hm-h"><h2 id="hm-srv-t">Серверы</h2><a class="link" href="#" data-go="nodes">Все серверы</a></div>
       <div class="hm-srv" id="hm-srv"></div>
     </section>
 
@@ -149,17 +149,17 @@
   <div class="mp-foot"><p class="hint">Данные обновляются раз в минуту</p></div>
 </section>
 
-<!-- Ноды -->
+<!-- Серверы: этот сервер, ноды и дополнительные адреса этого сервера -->
 <section class="mp-page" id="mp-page-nodes" hidden>
   <div class="app-head">
     <div>
-      <div class="app-title"><h1>Ноды</h1></div>
+      <div class="app-title"><h1>Серверы</h1></div>
     </div>
-    <div class="btn-row"><button class="btn btn-primary" type="button" id="nd-add-btn"><i data-lucide="plus"></i><span>Добавить ноду</span></button></div>
+    <div class="btn-row"><button class="btn btn-secondary" type="button" id="ad-add-btn"><i data-lucide="plus"></i><span>Добавить адрес</span></button><button class="btn btn-primary" type="button" id="nd-add-btn"><i data-lucide="plus"></i><span>Добавить ноду</span></button></div>
   </div>
   <div class="mp-list mp-nd-list">
     <div class="table-wrap"><table class="table table-stack mp-table mp-nd-table">
-      <thead><tr><th>Нода</th><th>Занята</th><th>Статус</th><th class="num">В сети</th><th class="num">За сутки</th></tr></thead>
+      <thead><tr><th>Сервер</th><th>Вид</th><th>Занят</th><th>Статус</th><th class="num">В сети</th><th class="num">За сутки</th></tr></thead>
       <tbody id="nd-rows"></tbody>
     </table></div>
   </div>
@@ -561,6 +561,42 @@
   </div>
   <div class="dialog-foot"><button type="button" class="btn btn-ghost" data-close>Закрыть</button><button class="btn btn-primary" type="submit" id="nd-add-ok" disabled><span>Готово</span></button></div>
 </form></dialog>
+
+<!-- Новый адрес этого сервера -->
+<dialog class="dialog dialog-md" id="ad-add" aria-labelledby="ad-add-t"><form novalidate id="ad-add-form">
+  <div class="dialog-head"><div><h2 id="ad-add-t">Новый адрес</h2><p>Ещё один IP этого сервера</p></div>
+    <button class="icon-btn icon-btn-sm" type="button" data-close aria-label="Закрыть"><i data-lucide="x"></i></button></div>
+  <div class="dialog-main mp-form">
+    <label class="field" id="ad-add-ip-f"><span class="label">Адрес</span><select class="select" name="ip"></select></label>
+    <label class="field" id="ad-add-name-f"><span class="label">Название</span><input data-flag class="input" name="name" maxlength="24" autocomplete="off"></label>
+    <p class="mp-note" id="ad-add-none" hidden>Свободных адресов на сервере нет</p>
+  </div>
+  <div class="dialog-foot"><button type="button" class="btn btn-ghost" data-close>Отмена</button><button class="btn btn-primary" type="submit" id="ad-add-ok"><span>Добавить</span></button></div>
+</form></dialog>
+
+<!-- Карточка адреса -->
+<dialog class="sheet sheet-side" id="ad-sheet" aria-labelledby="ad-s-t">
+  <div class="sheet-head"><div><h2 id="ad-s-t">Адрес</h2><p class="mp-did" id="ad-s-ip"></p></div><button class="icon-btn icon-btn-sm" type="button" data-close aria-label="Закрыть"><i data-lucide="x"></i></button></div>
+  <div class="sheet-body">
+    <div class="mp-section">
+      <div class="mp-srv-line"><span class="badge" id="ad-s-badge"><span class="dot"></span><span></span></span></div>
+      <dl class="mp-kv" id="ad-s-kv"></dl>
+    </div>
+    <form class="mp-section mp-form" id="ad-s-form" novalidate>
+      <span class="t-label">Настройки</span>
+      <label class="field"><span class="label">Название</span><input data-flag class="input" name="name" maxlength="24" autocomplete="off"></label>
+      <div class="field"><span class="label">Принимает</span><div class="mp-ad-protos" id="ad-s-protos"></div><span class="hint">Снаружи на адресе открыто только отмеченное</span></div>
+      <label class="choice" id="ad-s-open-f"><input type="checkbox" role="switch" class="switch" name="open"><span>Вход по UDP открыт всем<small>Защита прямого входа на этот адрес не действует</small></span></label>
+    </form>
+    <div class="mp-section">
+      <span class="t-label">Редкие действия</span>
+      <div class="alist mp-actions">
+        <button type="button" class="alist-row mp-danger" id="ad-s-del"><span class="alist-ic"><i data-lucide="trash-2"></i></span><span class="alist-tx"><b>Убрать адрес</b><span>Его подключения пропадут из подписок</span></span></button>
+      </div>
+    </div>
+  </div>
+  <div class="sheet-foot"><button class="btn btn-primary" type="submit" form="ad-s-form"><span>Сохранить</span></button></div>
+</dialog>
 
 <!-- Карточка ноды -->
 <dialog class="sheet sheet-side" id="nd-sheet" aria-labelledby="nd-s-t">

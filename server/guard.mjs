@@ -26,11 +26,21 @@ export function parseList(text) {
 
 // Команда помощнику. Включено, но закрывать нечего (нет входов по UDP) или некого пускать — правила снимаются:
 // пустой список закрыл бы вход всем, включая хозяина
-export function guardCmd({ on, ips = [], nodes = [], ports = [] }) {
+// open — адреса этого сервера, вход по UDP на которые открыт всем (строка адреса в «Серверах»)
+export function guardCmd({ on, ips = [], nodes = [], ports = [], open = [] }) {
   const p = [...new Set(ports.map(Number).filter((n) => n >= 1 && n <= 65535))];
   const a = [...new Set([...ips, ...nodes].filter(validIp))];
   if (!on || !p.length || !a.length) return 'guard off';
-  return `guard ${p.join(',')} ${a.join(',')}`;
+  const o = [...new Set(open.filter((x) => validIp(x) && !x.includes('/')))];
+  return `guard ${p.join(',')} ${a.join(',')}${o.length ? ' ' + o.join(',') : ''}`;
+}
+
+// Что открыто снаружи на дополнительных адресах сервера: «addrs IP:TCP:UDP+IP:TCP:UDP», портов нет — «-».
+// Всё остальное на таком адресе закрыто (agent.sh addrs). Адресов нет — правила снимаются
+export function addrsCmd(list = []) {
+  const ports = (x) => { const p = [...new Set([].concat(x || []).map(Number).filter((n) => n >= 1 && n <= 65535))].slice(0, 8); return p.length ? p.join(',') : '-' };
+  const a = list.filter((x) => validIp(x.ip) && !x.ip.includes('/')).slice(0, 16);
+  return a.length ? 'addrs ' + a.map((x) => `${x.ip}:${ports(x.tcp)}:${ports(x.udp)}`).join('+') : 'addrs off';
 }
 
 // Адрес посетителя годится в список, если это обычный внешний адрес: не наш собственный и не адрес ноды
@@ -40,15 +50,24 @@ export function visitorIp(ip, own, nodes) {
   return validIp(ip) && !ip.includes('/') && !PRIVATE.test(ip) && !own.has(ip) && !nodes.includes(ip) ? ip : '';
 }
 
-export function createGuard({ get, set, agent, ports, nodes, own, log = () => {} }) {
+export function createGuard({ get, set, agent, ports, nodes, own, addrs = () => [], log = () => {} }) {
   const read = () => ({ on: get('guard_on') === '1', ...parseList(get('guard_ips') || '') });
-  let last = '';
+  let last = '', lastAddrs = 'addrs off';
   async function apply(force = false) {
-    const s = read(), cmd = guardCmd({ on: s.on, ips: s.items.map((i) => i.ip), nodes: nodes(), ports: ports() });
+    const list = addrs();
+    // сначала порты адресов: если помощник их не принял, защита входа остаётся прежней
+    const ac = addrsCmd(list);
+    if (ac !== lastAddrs || (force && ac !== 'addrs off')) {
+      const r = await agent(ac, 20000);
+      if (r.code !== 0) { const e = (r.out || '').trim().split('\n').pop() || 'Помощник на сервере не ответил'; log('адреса сервера: правила не применились: ' + e); return { ok: false, error: e } }
+      if (ac !== lastAddrs) log(ac === 'addrs off' ? 'адреса сервера: правила сняты' : 'адреса сервера: ' + ac.slice(6).split('+').map((x) => { const [ip, t, u] = x.split(':'); return `${ip} — TCP ${t}, UDP ${u}` }).join('; '));
+      lastAddrs = ac;
+    }
+    const s = read(), cmd = guardCmd({ on: s.on, ips: s.items.map((i) => i.ip), nodes: nodes(), ports: ports(), open: list.filter((x) => x.open).map((x) => x.ip) });
     if (cmd === last && !force) return { ok: true };
     const r = await agent(cmd, 20000);
     if (r.code !== 0) { log('прямой вход по UDP: правила не применились: ' + (r.out || 'помощник не ответил').trim().split('\n').pop()); return { ok: false, error: (r.out || '').trim().split('\n').pop() || 'Помощник на сервере не ответил' } }
-    if (cmd !== last) log(cmd === 'guard off' ? 'прямой вход по UDP открыт всем' : `прямой вход по UDP: только ${cmd.split(' ')[2].split(',').length} адр., порты ${cmd.split(' ')[1]}`);
+    if (cmd !== last) log(cmd === 'guard off' ? 'прямой вход по UDP открыт всем' : `прямой вход по UDP: только ${cmd.split(' ')[2].split(',').length} адр., порты ${cmd.split(' ')[1]}${cmd.split(' ')[3] ? ', открытые адреса сервера: ' + cmd.split(' ')[3] : ''}`);
     last = cmd;
     return { ok: true };
   }

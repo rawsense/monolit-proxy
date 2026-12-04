@@ -5840,8 +5840,9 @@ var qrcode = function() {
 
 ;
 // nodes.js
-// Админка monolit proxy: страницы «Ноды» и «Подписки».
-// Нода — второй сервер, ставится командой и сама приходит за настройками. Подписка человека — набор подключений:
+// Админка monolit proxy: страницы «Серверы» и «Подписки».
+// Нода — второй сервер, ставится командой и сама приходит за настройками. Адрес — ещё один IP этого сервера:
+// у него свой список протоколов, в наборе он выбирается как сервер. Подписка человека — набор подключений:
 // сервер, мост и протокол; порядок и названия такие, какими их покажет приложение.
 (() => {
   const A = window.mpAdmin, $ = (id) => document.getElementById(id)
@@ -5867,6 +5868,7 @@ var qrcode = function() {
     Object.assign(s, { main: { day: 41.2 * 1024 ** 3, protos: ['vision', 'hy2'], ports: { vision: ['TCP', 443], hy2: ['UDP', 443] } },
       node_ports: { reality: ['TCP', 443], xhttp: ['TCP', 443], vision: ['TCP', 8443], hy2: ['UDP', 443], basalt: ['UDP', 443] }, gate_ready: true,
       sub_hosts: [{ id: 1, name: 'Москва', host: 'msk.example.ru' }],
+      addrs: [{ id: 3, kind: 'addr', name: 'Швеция 2', addr: '91.107.202.80', protos: ['hy2'], open: false, live: true }], free_ips: ['91.107.202.81', '91.107.202.82'],
       nodes: [{ id: 1, name: 'Москва', addr: '185.104.248.17', mask: 'ya.ru', joined: true, waiting: false, seen: t - 10, up: true, xray: '25.10.15', load: '0.04', xray_ok: true, err: '', online: 2, day: 7.8 * 1024 ** 3 },
         { id: 2, name: 'Германия', addr: '91.107.202.44', mask: 'ya.ru', joined: true, waiting: false, seen: t - 7200, up: false, xray: '25.9.11', load: '', xray_ok: true, err: '', online: 0, day: 0 }],
       kits: [{ id: 1, name: 'Обычный', is_default: true, users: 0, lines: [{ id: 1, name: 'aeza Vision', out: 0, via: 0, proto: 'vision', on: true, problem: '' }, { id: 2, name: 'aeza Hysteria2', out: 0, via: 0, proto: 'hy2', on: true, problem: '' }] },
@@ -5878,11 +5880,19 @@ var qrcode = function() {
   let demoId = 100
   async function demoCall(method, path, b = {}) {
     await new Promise((r) => setTimeout(r, 300))
-    const s = S(), kit = (id) => s.kits.find((k) => k.id === Number(id)), nm = (id) => id ? s.nodes.find((n) => n.id === id).name : s.settings.server_name
-    const line = (l, old = {}) => { const out = Number(l.out ?? old.out) || 0, via = Number(l.via ?? old.via) || 0, e = via || out, proto = e ? ((l.proto ?? old.proto) === 'lave' ? 'lave' : ['vision', 'hy2', 'basalt'].includes(l.proto ?? old.proto) && s.nodes.find((n) => n.id === e)?.domain ? (l.proto ?? old.proto) : (l.proto ?? old.proto) === 'xhttp' ? 'xhttp' : 'reality') : (l.proto in PROTO && l.proto !== 'reality' ? l.proto : old.proto && old.proto !== 'reality' ? old.proto : 'vision')
-      return { ...old, out, via, proto, on: l.on ?? old.on ?? true, problem: '', name: String(l.name ?? old.name ?? '').trim() || (via ? `${nm(out)} через «${nm(via)}»` : e ? nm(out) : `${nm(0)} ${PROTO[proto]}`) } }
+    const s = S(), kit = (id) => s.kits.find((k) => k.id === Number(id)), nm = (id) => id ? [...s.nodes, ...(s.addrs || [])].find((n) => n.id === id).name : s.settings.server_name
+    const line = (l, old = {}) => { const out = Number(l.out ?? old.out) || 0, oa = (s.addrs || []).find((a) => a.id === out), via = oa ? 0 : Number(l.via ?? old.via) || 0, e = oa ? 0 : via || out, proto = oa ? (oa.protos.includes(l.proto ?? old.proto) ? (l.proto ?? old.proto) : oa.protos[0]) : e ? ((l.proto ?? old.proto) === 'lave' ? 'lave' : ['vision', 'hy2', 'basalt'].includes(l.proto ?? old.proto) && s.nodes.find((n) => n.id === e)?.domain ? (l.proto ?? old.proto) : (l.proto ?? old.proto) === 'xhttp' ? 'xhttp' : 'reality') : (l.proto in PROTO && l.proto !== 'reality' ? l.proto : old.proto && old.proto !== 'reality' ? old.proto : 'vision')
+      return { ...old, out, via, proto, on: l.on ?? old.on ?? true, problem: '', name: String(l.name ?? old.name ?? '').trim() || (via ? `${nm(out)} через «${nm(via)}»` : e ? nm(out) : `${nm(oa ? out : 0)} ${PROTO[proto]}`) } }
     let m, extra = {}
-    if (path === 'api/nodes' && method === 'POST') {
+    if (path === 'api/nodes' && method === 'POST' && b.kind === 'addr') {
+      const a = { id: ++demoId, kind: 'addr', name: b.name || b.ip, addr: b.ip, protos: [], open: false, live: true }
+      s.addrs.push(a); s.free_ips = s.free_ips.filter((x) => x !== b.ip); extra = { node: a.id }
+    } else if ((m = /^api\/nodes\/(\d+)$/.exec(path)) && (s.addrs || []).some((a) => a.id === Number(m[1]))) {
+      const a = s.addrs.find((x) => x.id === Number(m[1]))
+      if (method === 'PATCH') Object.assign(a, { name: b.name || a.name, protos: b.protos || a.protos, open: b.open ?? a.open })
+      else { s.addrs = s.addrs.filter((x) => x !== a); s.free_ips.push(a.addr); s.kits.forEach((k) => { k.lines = k.lines.filter((l) => l.out !== a.id) }) }
+      s.kits.forEach((k) => k.lines.forEach((l) => { if (l.out === a.id) l.problem = a.protos.includes(l.proto) ? '' : `На адресе «${a.name}» ${PROTO[l.proto]} выключен` }))
+    } else if (path === 'api/nodes' && method === 'POST') {
       const n = { id: ++demoId, name: b.name, addr: '', mask: 'ya.ru', joined: false, waiting: true, seen: 0, up: false, xray: '', load: '', xray_ok: true, err: '', online: 0, day: 0 }
       s.nodes.push(n); extra = { node: n.id, command: `bash <(curl -fsSL https://${s.settings.domain}/s/_n/install.sh) --join 7Kq2vXb9mT4wDemo` }
       setTimeout(() => { if (s.nodes.includes(n)) { Object.assign(n, { joined: true, waiting: false, up: true, addr: '185.104.248.' + (n.id % 200), seen: Date.now() / 1000, xray: '25.10.15', load: '0.02' }); A.setState(s) } }, 5000)
@@ -5943,9 +5953,10 @@ var qrcode = function() {
   // пункт меню, открывший шторку, после её закрытия отдаёт отметку обратно странице
   document.querySelectorAll('dialog').forEach((d) => d.addEventListener('close', () => setTimeout(mark, 0)))
 
-  // ---------- ноды ----------
+  // ---------- серверы: этот сервер, ноды, адреса ----------
   const node = (id) => S().nodes.find((n) => n.id === Number(id))
-  const nodeName = (id) => id ? node(id)?.name || 'удалённая нода' : S().settings.server_name
+  const addr = (id) => (S().addrs || []).find((a) => a.id === Number(id))
+  const nodeName = (id) => id ? (node(id) || addr(id))?.name || 'удалённый сервер' : S().settings.server_name
   function usage(id) {
     const ls = S().kits.flatMap((k) => k.lines.filter((l) => l.on)), to = id ? [...new Set(ls.filter((l) => l.via === id).map((l) => nodeName(l.out)))] : []
     const parts = []; if (ls.some((l) => l.out === id)) parts.push('Сервер'); if (to.length) parts.push('Мост на ' + to.join(', '))
@@ -5956,15 +5967,21 @@ var qrcode = function() {
   const stKind = (n) => n.up && !n.err && n.xray_ok ? 'is-ok' : n.up || (n.waiting && !n.joined) ? 'is-warn' : 'is-bad'
   function paintNodes() {
     const s = S(), peopleOn = s.users.filter((u) => u.online?.length).length
-    const rows = [{ id: 0, name: s.settings.server_name, addr: s.settings.domain, up: s.xray.ok, joined: true, err: '', xray_ok: true, online: peopleOn, day: s.main.day, main: true }, ...s.nodes]
+    // адрес живёт, пока жив сам сервер; свой счёт людей и трафика у него не ведётся
+    const adRows = (s.addrs || []).map((a) => ({ ...a, ad: true, up: a.live && s.xray.ok, joined: true, err: '', xray_ok: true }))
+    const rows = [{ id: 0, name: s.settings.server_name, addr: s.settings.domain, up: s.xray.ok, joined: true, err: '', xray_ok: true, online: peopleOn, day: s.main.day, main: true }, ...adRows, ...s.nodes]
+    const kind = (n) => n.main ? 'Этот сервер' : n.ad ? 'Адрес' : 'Нода'
+    const st = (n) => n.main ? (n.up ? 'На связи' : 'Xray не отвечает') : n.ad ? adText(n) : stText(n)
+    const sk = (n) => n.main ? (n.up ? 'is-ok' : 'is-bad') : n.ad ? adKind(n) : stKind(n)
     put($('nd-rows'), rows.map((n) => `<tr tabindex="0" data-id="${n.id}" class="${n.up || n.waiting ? '' : 'is-down'}">
       <th scope="row"><span class="mp-who">${esc(n.name)}</span><span class="mp-what">${esc(n.addr || 'адрес появится после команды')}</span>
-        <span class="mp-m"><span class="mp-m-note">${esc(usage(n.id))}</span><span class="mp-m-exp${n.up ? '' : ' is-expired'}">${n.main ? (n.up ? 'На связи' : 'Xray не отвечает') : esc(stText(n))}</span><span class="mp-m-use">${n.up ? n.online + ' в сети' : ''}</span></span></th>
-      <td>${esc(usage(n.id))}</td><td class="mp-nd-st"><span class="mp-st ${n.main ? (n.up ? 'is-ok' : 'is-bad') : stKind(n)}"><span class="dot"></span>${n.main ? (n.up ? 'На связи' : 'Xray не отвечает') : esc(stText(n))}</span></td>
-      <td class="num">${n.up ? n.online : ''}</td><td class="num">${n.up && n.day ? A.bytes(n.day) : ''}</td></tr>`).join(''))
+        <span class="mp-m"><span class="mp-m-note">${n.main ? esc(usage(n.id)) : kind(n) + ', ' + esc(usage(n.id).toLowerCase())}</span><span class="mp-m-exp${n.up ? '' : ' is-expired'}">${esc(st(n))}</span><span class="mp-m-use">${n.up && !n.ad ? n.online + ' в сети' : ''}</span></span></th>
+      <td>${kind(n)}</td><td>${esc(usage(n.id))}</td><td class="mp-nd-st"><span class="mp-st ${sk(n)}"><span class="dot"></span>${esc(st(n))}</span></td>
+      <td class="num">${n.up && !n.ad ? n.online : ''}</td><td class="num">${n.up && n.day ? A.bytes(n.day) : ''}</td></tr>`).join(''))
     const bad = s.nodes.filter((n) => n.joined && (!n.up || n.err || !n.xray_ok)).length + (s.xray.ok ? 0 : 1)
     $('nd-count').textContent = rows.length; $('nd-dot').hidden = !bad; $('nd-count').hidden = !!bad
     if ($('nd-sheet').open && sheetId) fillSheet(false)
+    if ($('ad-sheet').open && adId) fillAd(false)
     if ($('nd-add').open && addId) checkJoined()
   }
 
@@ -5985,7 +6002,48 @@ var qrcode = function() {
     // с доменом и сертификатом Reality маскируется под сам домен ноды: чужой сайт не используется, поле только путает
     $('nd-s-form').mask.closest('.field').hidden = !!n.tls
   }
-  const openRow = (id) => { if (!Number(id)) { document.querySelector('.side-item[data-page="srv"]').click(); return } sheetId = Number(id); fillSheet(); $('nd-sheet').showModal() }
+  const openRow = (id) => { if (!Number(id)) { document.querySelector('.side-item[data-page="srv"]').click(); return } if (addr(id)) { adId = Number(id); fillAd(); $('ad-sheet').showModal(); return } sheetId = Number(id); fillSheet(); $('nd-sheet').showModal() }
+
+  // ---------- адрес этого сервера ----------
+  let adId = 0
+  const adText = (a) => !a.live ? 'Адреса нет на сервере' : !a.protos.length ? 'Ничего не принимает' : a.protos.map((p) => PROTO[p]).join(', ')
+  const adKind = (a) => !a.live ? 'is-bad' : a.protos.length && a.up !== false ? 'is-ok' : 'is-warn'
+  function fillAd(form = true) {
+    const a = addr(adId); if (!a) { $('ad-sheet').close(); return }
+    $('ad-s-t').textContent = a.name; $('ad-s-ip').textContent = a.addr
+    $('ad-s-badge').className = 'badge badge-' + { 'is-ok': 'success', 'is-warn': 'warning', 'is-bad': 'danger' }[adKind(a)]; $('ad-s-badge').lastElementChild.textContent = a.live ? (a.protos.length ? 'Принимает людей' : 'Ничего не принимает') : 'Адреса нет на сервере'
+    put($('ad-s-kv'), [['Занят', usage(a.id)], ['Сервер', S().settings.server_name]].map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join(''))
+    if (!form) return
+    const f = $('ad-s-form'); f.name.value = a.name; f.open.checked = !!a.open
+    // выбирать можно из того, что на этом сервере включено; порт справа — тот же, что у сервера
+    $('ad-s-protos').innerHTML = (S().main?.protos || []).map((p) => `<label class="choice"><input type="checkbox" role="switch" class="switch" name="p" value="${p}"${a.protos.includes(p) ? ' checked' : ''}><span>${esc(label({ proto: p, out: 0, via: 0 }))}</span><span class="mp-ad-port">${portOf(p, 0)}</span></label>`).join('')
+    $('ad-s-open-f').hidden = !S().guard?.on
+  }
+  $('ad-s-form').addEventListener('submit', (e) => {
+    e.preventDefault(); const f = e.target
+    busy(document.querySelector('[form="ad-s-form"]'), async () => {
+      try { await call('PATCH', 'api/nodes/' + adId, { name: f.name.value, protos: [...f.querySelectorAll('[name=p]:checked')].map((x) => x.value), open: f.open.checked }); $('ad-sheet').close(); toast({ type: 'success', title: 'Адрес сохранён', text: addr(adId)?.name }) }
+      catch (err) { fail(err) }
+    })
+  })
+  $('ad-s-del').addEventListener('click', async () => {
+    const a = addr(adId), used = S().kits.flatMap((k) => k.lines).filter((l) => l.out === a.id).length
+    if (!await A.confirm(`Убрать адрес «${a.name}»?`, used ? `Из подписок пропадёт ${used} ${plural(used, 'подключение', 'подключения', 'подключений')} на нём` : 'В подписках он не используется', 'Убрать')) return
+    try { await call('DELETE', 'api/nodes/' + a.id); $('ad-sheet').close(); toast({ type: 'success', title: 'Адрес убран', text: a.name }) } catch (err) { fail(err) }
+  })
+  $('ad-add-btn').addEventListener('click', (e) => busy(e.currentTarget, async () => {
+    if (!A.demo()) await A.api('GET', 'api/server').catch(() => {}), await A.refresh?.()   // сервер перечитывает свои адреса
+    const f = $('ad-add-form'), free = S().free_ips || []
+    setSelect(f.ip, free.map((ip) => `<option value="${ip}">${ip}</option>`).join(''), free[0] || ''); f.name.value = ''
+    $('ad-add-ip-f').hidden = $('ad-add-name-f').hidden = !free.length; $('ad-add-none').hidden = !!free.length; $('ad-add-ok').disabled = !free.length
+    $('ad-add').showModal()
+  }))
+  $('ad-add-form').addEventListener('submit', (e) => {
+    e.preventDefault(); const f = e.target
+    busy($('ad-add-ok'), async () => {
+      try { const r = await call('POST', 'api/nodes', { kind: 'addr', ip: f.ip.value, name: f.name.value.trim() }); $('ad-add').close(); adId = r.node; fillAd(); $('ad-sheet').showModal() } catch (err) { fail(err) }
+    })
+  })
   $('nd-rows').addEventListener('click', (e) => { const tr = e.target.closest('tr'); if (tr) openRow(tr.dataset.id) })
   $('nd-rows').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('tr')) openRow(e.target.dataset.id) })
   $('nd-s-form').addEventListener('submit', (e) => {
@@ -6111,22 +6169,23 @@ var qrcode = function() {
   let lineId = 0
   const lForm = $('ln-form'), lineOf = (id) => kit().lines.find((l) => l.id === Number(id))
   function fillProto(keep) {
-    const e = Number(lForm.via.value) || Number(lForm.out.value), list = e ? ['reality', 'xhttp', ...(node(e)?.domain ? ['vision', node(e).udp === 'basalt' ? 'basalt' : 'hy2'] : []), ...(S().lave_ready ? ['lave'] : [])] : S().main.protos
+    const oa = addr(lForm.out.value), e = oa ? 0 : Number(lForm.via.value) || Number(lForm.out.value), list = oa ? oa.protos.filter((p) => S().main.protos.includes(p)) : e ? ['reality', 'xhttp', ...(node(e)?.domain ? ['vision', node(e).udp === 'basalt' ? 'basalt' : 'hy2'] : []), ...(S().lave_ready ? ['lave'] : [])] : S().main.protos
     setSelect(lForm.proto, list.map((p) => `<option value="${p}" data-meta="${portOf(p, e)}">${label({ proto: p, out: e, via: 0 })}</option>`).join(''), list.includes(keep) ? keep : list[0])
   }
   function fillVia(keep) {
-    const out = Number(lForm.out.value), list = S().nodes.filter((n) => n.id !== out)
+    const out = Number(lForm.out.value), list = addr(out) ? [] : S().nodes.filter((n) => n.id !== out)   // к адресу этого сервера мост не нужен
+    lForm.via.disabled = !!addr(out)
     setSelect(lForm.via, '<option value="0">Без моста</option>' + list.map((n) => `<option value="${n.id}">${esc(n.name)}</option>`).join(''), list.some((n) => n.id === Number(keep)) ? keep : 0)
   }
   let filling = false, lineExit = [0, 'direct']
   // AmneziaWG идёт мимо Xray: выход ему не задать
-  const fillExit = () => window.mpExits?.fill(lForm.exit, lForm.exit_fail, lineExit[0], lineExit[1], 'Как у человека', lForm.proto.value === 'awg' ? 'Нельзя для AmneziaWG' : lForm.proto.value === 'lave' && !(Number(lForm.via.value) || Number(lForm.out.value)) ? 'Нельзя для Lave на этом сервере' : '')
+  const fillExit = () => window.mpExits?.fill(lForm.exit, lForm.exit_fail, lineExit[0], lineExit[1], 'Как у человека', lForm.proto.value === 'awg' ? 'Нельзя для AmneziaWG' : lForm.proto.value === 'lave' && (addr(lForm.out.value) || !(Number(lForm.via.value) || Number(lForm.out.value))) ? 'Нельзя для Lave на этом сервере' : '')
   lForm.proto.addEventListener('change', () => { if (lForm.exit.options.length && !lForm.exit.disabled) lineExit = [Number(lForm.exit.value) || 0, lForm.exit_fail.value]; fillExit() })
   function openLine(l) {
     lineId = l ? l.id : 0; filling = true
     $('ln-dlg-t').textContent = l ? 'Подключение' : 'Новое подключение'; $('ln-del').hidden = !l
     lForm.name.value = l ? l.name : ''; lForm.name.placeholder = l ? '' : 'Подставится само'
-    setSelect(lForm.out, [{ id: 0, name: S().settings.server_name }, ...S().nodes].map((n) => `<option value="${n.id}">${esc(n.name)}</option>`).join(''), l ? l.out : 0)
+    setSelect(lForm.out, [{ id: 0, name: S().settings.server_name }, ...(S().addrs || []).map((a) => ({ ...a, meta: a.addr })), ...S().nodes].map((n) => `<option value="${n.id}"${n.meta ? ` data-meta="${esc(n.meta)}"` : ''}>${esc(n.name)}</option>`).join(''), l ? l.out : 0)
     fillVia(l ? l.via : 0); fillProto(l ? l.proto : ''); filling = false
     lineExit = l ? [l.exit, l.exit_fail] : [0, 'direct']; fillExit()
     $('ln-dlg').showModal()
