@@ -143,26 +143,32 @@ case "$cmd" in
       ip6tables -t raw -C PREROUTING -j $g 2>/dev/null || ip6tables -t raw -I PREROUTING -j $g
     fi
     fin 0 ;;
-  addrs)   # addrs off | addrs IP:TCP:UDP+IP:TCP:UDP — что открыто снаружи на дополнительных адресах сервера (server/guard.mjs)
+  addrs)   # addrs off | addrs IP:TCP:UDP[:КУДА:TCP:UDP]+… — что открыто снаружи на дополнительных адресах сервера (server/guard.mjs)
     # На таком адресе принимается только названное: порты TCP и UDP через запятую, «-» — никаких. Остальное на него
     # отбрасывается. Ответы на соединения, начатые самим сервером с этого адреса (адрес выхода), и ping проходят.
-    # Цепочка в mangle PREROUTING: после учёта соединений и до подмены адресов Docker (AmneziaWG в контейнере)
+    # Цепочка в mangle PREROUTING: после учёта соединений и до подмены адресов Docker (AmneziaWG в контейнере).
+    # Вторая тройка — проброс: входы слушают другой адрес сервера (способ «Второй IP»), названные порты ведутся на него
     g=MONOLIT_ADDR
-    addrs_drop() { iptables -t mangle -D PREROUTING -j $g 2>/dev/null; iptables -t mangle -F $g 2>/dev/null; iptables -t mangle -X $g 2>/dev/null; }
+    addrs_unfwd() { iptables -t nat -S PREROUTING 2>/dev/null | grep -- '--comment monolit-addr ' | sed 's/^-A/-D/' | while read -r r; do eval "iptables -t nat $r" 2>/dev/null; done; }
+    addrs_drop() { addrs_unfwd; iptables -t mangle -D PREROUTING -j $g 2>/dev/null; iptables -t mangle -F $g 2>/dev/null; iptables -t mangle -X $g 2>/dev/null; }
     [ "$a1" = off ] && { addrs_drop; fin 0; }
     [[ "$a1" =~ ^[0-9.,:+-]{11,1500}$ ]] && [ -z "$a2" ] || fin 2
     command -v iptables >/dev/null || { echo "На сервере нет iptables"; fin 1; }
     IFS=+ read -ra list <<<"$a1"
-    for e in "${list[@]}"; do [[ "$e" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}:(-|[0-9]{1,5}(,[0-9]{1,5}){0,7}):(-|[0-9]{1,5}(,[0-9]{1,5}){0,7})$ ]] || fin 2; done
+    for e in "${list[@]}"; do [[ "$e" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}:(-|[0-9]{1,5}(,[0-9]{1,5}){0,7}):(-|[0-9]{1,5}(,[0-9]{1,5}){0,7})(:[0-9]{1,3}(\.[0-9]{1,3}){3}:(-|[0-9]{1,5}(,[0-9]{1,5}){0,7}):(-|[0-9]{1,5}(,[0-9]{1,5}){0,7}))?$ ]] || fin 2; done
+    addrs_unfwd
     iptables -t mangle -N $g 2>/dev/null; iptables -t mangle -F $g || { echo "iptables: таблица mangle недоступна"; fin 1; }
     iptables -t mangle -A $g -i lo -j RETURN
     for e in "${list[@]}"; do
-      IFS=: read -r ip tcp udp <<<"$e"
+      IFS=: read -r ip tcp udp to ftcp fudp <<<"$e"
       iptables -t mangle -A $g -d "$ip" -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN || { addrs_drop; echo "iptables: нет учёта соединений (conntrack)"; fin 1; }
       iptables -t mangle -A $g -d "$ip" -p icmp -j RETURN
       [ "$tcp" = - ] || iptables -t mangle -A $g -d "$ip" -p tcp -m multiport --dports "$tcp" -j RETURN || { addrs_drop; echo "iptables не принял порты TCP"; fin 1; }
       [ "$udp" = - ] || iptables -t mangle -A $g -d "$ip" -p udp -m multiport --dports "$udp" -j RETURN || { addrs_drop; echo "iptables не принял порты UDP"; fin 1; }
       iptables -t mangle -A $g -d "$ip" -j DROP || { addrs_drop; echo "iptables не принял адрес $ip"; fin 1; }
+      [ -n "$to" ] || continue
+      [ "$ftcp" = - ] || iptables -t nat -I PREROUTING -d "$ip/32" -p tcp -m multiport --dports "$ftcp" -m comment --comment monolit-addr -j DNAT --to-destination "$to" || { addrs_drop; echo "iptables не принял проброс TCP"; fin 1; }
+      [ "$fudp" = - ] || iptables -t nat -I PREROUTING -d "$ip/32" -p udp -m multiport --dports "$fudp" -m comment --comment monolit-addr -j DNAT --to-destination "$to" || { addrs_drop; echo "iptables не принял проброс UDP"; fin 1; }
     done
     iptables -t mangle -C PREROUTING -j $g 2>/dev/null || iptables -t mangle -I PREROUTING -j $g || { addrs_drop; fin 1; }
     fin 0 ;;

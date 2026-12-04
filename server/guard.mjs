@@ -40,7 +40,9 @@ export function guardCmd({ on, ips = [], nodes = [], ports = [], open = [] }) {
 export function addrsCmd(list = []) {
   const ports = (x) => { const p = [...new Set([].concat(x || []).map(Number).filter((n) => n >= 1 && n <= 65535))].slice(0, 8); return p.length ? p.join(',') : '-' };
   const a = list.filter((x) => validIp(x.ip) && !x.ip.includes('/')).slice(0, 16);
-  return a.length ? 'addrs ' + a.map((x) => `${x.ip}:${ports(x.tcp)}:${ports(x.udp)}`).join('+') : 'addrs off';
+  // to, ftcp, fudp — куда и какие порты пробросить: входы слушают другой адрес сервера
+  const fwd = (x) => validIp(x.to) && !String(x.to).includes('/') && ports(x.ftcp) + ports(x.fudp) !== '--' ? `:${x.to}:${ports(x.ftcp)}:${ports(x.fudp)}` : '';
+  return a.length ? 'addrs ' + a.map((x) => `${x.ip}:${ports(x.tcp)}:${ports(x.udp)}${fwd(x)}`).join('+') : 'addrs off';
 }
 
 // Адрес посетителя годится в список, если это обычный внешний адрес: не наш собственный и не адрес ноды
@@ -60,7 +62,7 @@ export function createGuard({ get, set, agent, ports, nodes, own, addrs = () => 
     if (ac !== lastAddrs || (force && ac !== 'addrs off')) {
       const r = await agent(ac, 20000);
       if (r.code !== 0) { const e = (r.out || '').trim().split('\n').pop() || 'Помощник на сервере не ответил'; log('адреса сервера: правила не применились: ' + e); return { ok: false, error: e } }
-      if (ac !== lastAddrs) log(ac === 'addrs off' ? 'адреса сервера: правила сняты' : 'адреса сервера: ' + ac.slice(6).split('+').map((x) => { const [ip, t, u] = x.split(':'); return `${ip} — TCP ${t}, UDP ${u}` }).join('; '));
+      if (ac !== lastAddrs) log(ac === 'addrs off' ? 'адреса сервера: правила сняты' : 'адреса сервера: ' + ac.slice(6).split('+').map((x) => { const [ip, t, u, to] = x.split(':'); return `${ip} — TCP ${t}, UDP ${u}${to ? ', проброс на ' + to : ''}` }).join('; '));
       lastAddrs = ac;
     }
     const s = read(), cmd = guardCmd({ on: s.on, ips: s.items.map((i) => i.ip), nodes: nodes(), ports: ports(), open: list.filter((x) => x.open).map((x) => x.ip) });

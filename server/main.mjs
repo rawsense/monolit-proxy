@@ -70,7 +70,7 @@ const awg = createAwg({ db, log, agent, domain: () => getSetting(db, 'domain'), 
 const lave = createLave({ db, log, agent, domain: () => getSetting(db, 'domain'), outIp: () => getSetting(db, 'out_ip', ''), onReady: () => { queueSync({ full: true }) } });
 const exits = createExits({ db, log });
 const cf = createCf({ db, log });   // A-запись домена в Cloudflare: меняется сама при переводе VPN на другой адрес
-const nodes = createNodes({ db, xray, log, dayOf, server: serverCtx, users, awg, lave, exits, net: () => netNow && { ips: netNow.ips || [], main: [netNow.ip1, ip2()].filter(Boolean) } });
+const nodes = createNodes({ db, xray, log, dayOf, server: serverCtx, users, awg, lave, exits, net: () => netNow && { ips: netNow.ips || [], main: [netNow.ip1, ip2()].filter(Boolean), bind: ip2() } });
 // прямой вход по UDP (Hysteria2, AmneziaWG этого сервера) только с адресов из списка и с нод: guard.mjs
 const guard = createGuard({ get: (k) => getSetting(db, k, ''), set: (k, v) => setSetting(db, k, v), agent, own: ownAddrs, log: (m) => log(m),
   ports: () => { const d = xray.detect(), out = []; if (d.hy2?.port) out.push(d.hy2.port); const bs = mgr.basalt(); if (bs && !out.includes(bs.port)) out.push(bs.port); try { if (awg.ready()) out.push(awg.conf().port) } catch {} try { if (lave.ready()) out.push(lave.conf().port) } catch {} return out },

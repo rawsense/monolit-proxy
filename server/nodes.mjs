@@ -252,7 +252,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
   // opts.hy2 — то же для Hysteria2, но причина другая: monolit client начинает соединение QUIC как Chrome, остальные —
   // как библиотека quic-go. Чужой клиент на том же порту выдаёт сервер, поэтому Hysteria2 получает только свой
   // Подключение на адресе сервера: клиент идёт на этот IP, имя сайта в рукопожатии остаётся доменом сервера.
-  // Запасной путь Basalt по TCP есть, только если на адресе принимается XHTTP
+  // Basalt на адресе — это и QUIC, и запасной путь по TCP: оба ведут на этот адрес
   function readdress(cfg, a, srv) {
     const fix = (ob) => {
       const v = ob.settings?.vnext?.[0]; if (v) v.address = a.addr;
@@ -261,7 +261,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
       const t = ob.streamSettings?.tlsSettings; if (t && !t.serverName) t.serverName = srv.domain;
     };
     for (const ob of cfg.outbounds || []) if (ob.settings?.vnext || ob.settings?.peers || (ob.protocol === 'hysteria' && ob.settings?.address)) fix(ob);
-    if (cfg.basalt?.tcp) { if (addrProtos(a).includes('xhttp')) fix(cfg.basalt.tcp); else cfg.basalt = {} }
+    if (cfg.basalt?.tcp) fix(cfg.basalt.tcp);
   }
   function render(parsed, u, srv, opts = {}) {
     const out = [];
@@ -502,18 +502,21 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
   }
 
   // Что открыто снаружи на каждом адресе сервера: порты отмеченных протоколов. Порт службы, привязанной к этому адресу
-  // своей настройкой (Lave, AmneziaWG), открыт всегда: иначе добавление адреса в список закрыло бы работающий вход
+  // своей настройкой (Lave, AmneziaWG), открыт всегда: иначе добавление адреса в список закрыло бы работающий вход.
+  // Когда входы Xray и ворота слушают один свой адрес (способ «Второй IP»), их порты с дополнительного адреса
+  // пробрасываются на него (to, ftcp, fudp): иначе пакеты на новый адрес никто бы не принял
   function fwAddrs() {
     const d = detect();
     return addrs().filter(addrLive).map((a) => {
-      const ps = addrProtos(a), tcp = new Set(), udp = new Set();
+      const ps = addrProtos(a), tcp = new Set(), udp = new Set(), bind = net()?.bind || '', via = !!bind && bind !== a.addr;
       if (ps.includes('vision') && d.vision) tcp.add(d.vision.port || 443);
       if (ps.includes('xhttp') && d.xhttp) tcp.add(443);
       if (ps.includes('hy2') && d.hy2) udp.add(d.hy2.port || 443);
-      if (ps.includes('basalt') && d.basalt) udp.add(d.basalt.port || 443);
+      if (ps.includes('basalt') && d.basalt) { udp.add(d.basalt.port || 443); if (d.xhttp) tcp.add(443) }   // Basalt — это и запасной путь по TCP
+      const fwd = via && (tcp.size || udp.size) ? { to: bind, ftcp: [...tcp], fudp: [...udp] } : {};
       if ((ps.includes('awg') || boundIp(awg) === a.addr) && d.awg?.port) udp.add(d.awg.port);
       if ((ps.includes('lave') || boundIp(lave) === a.addr) && d.lave?.port) udp.add(d.lave.port);
-      return { ip: a.addr, tcp: [...tcp], udp: [...udp], open: !!a.open };
+      return { ip: a.addr, tcp: [...tcp], udp: [...udp], open: !!a.open, ...fwd };
     });
   }
   // адреса сервера, которые ещё можно добавить: внешние, не основные, не занятые другой строкой
@@ -605,7 +608,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
     return {
       main: { day: Number(db.prepare('SELECT SUM(up + down) AS s FROM traffic_daily WHERE day = ?').get(dayOf(t))?.s || 0), protos: LOCAL.filter((k) => d[k]), reality: !!d.vision?.reality,
         // порты входов — для списка протоколов в админке: какой протокол на каком порту, помнить не нужно
-        ports: { vision: ['TCP', d.vision?.port || 443], xhttp: ['TCP', 443], hy2: ['UDP', d.hy2?.port || 443], awg: ['UDP', d.awg?.port || 0], lave: ['UDP', d.lave?.port || 0], basalt: ['UDP', d.basalt?.port || 443] } },
+        ports: { vision: ['TCP', d.vision?.port || 443], xhttp: ['TCP', 443], hy2: ['UDP', d.hy2?.port || 443], awg: ['UDP', d.awg?.port || 0], lave: ['UDP', d.lave?.port || 0], basalt: ['UDP и TCP', d.basalt?.port || 443] } },
       node_ports: { reality: ['TCP', 443], xhttp: ['TCP', 443], vision: ['TCP', VISION_PORT], hy2: ['UDP', 443], basalt: ['UDP', 443] },
       lave_ready: laveReady(),
       proto_names: PROTO,   // названия протоколов для интерфейса — отсюда, чтобы менять в одном месте

@@ -14,7 +14,7 @@ const TPL = { version: '1', tpl: '{"remarks":"${REMARK}","outbounds":[$PROXY_OUT
   hy2: '{"tag":"proxy","protocol":"hysteria","settings":{"version":2,"address":"$DOMAIN","port":443},"streamSettings":{"network":"hysteria","security":"tls","tlsSettings":{"serverName":"$DOMAIN"},"hysteriaSettings":{"version":2,"auth":"$xray_shortIds_vrv"}}}' } };
 const MAIN = '203.0.113.7', EXTRA = '203.0.113.19', THIRD = '203.0.113.20';
 
-function setup({ ips = [MAIN, EXTRA, THIRD], laveIp = '', fwCode = 0 } = {}) {
+function setup({ ips = [MAIN, EXTRA, THIRD], laveIp = '', fwCode = 0, bind = '' } = {}) {
   const db = openDb(':memory:'), calls = [];
   const d = { vision: { tag: 'v', port: 443, listen: '0.0.0.0' }, xhttp: { tag: 'x', port: 443, path: 'p' }, hy2: { tag: 'h', port: 443 } };
   const xray = { detect: () => d, addClient: async () => {}, removeClient: async () => {} };
@@ -22,7 +22,7 @@ function setup({ ips = [MAIN, EXTRA, THIRD], laveIp = '', fwCode = 0 } = {}) {
   const users = () => db.prepare('SELECT * FROM users ORDER BY id').all();
   const srv = { name: 'main', domain: 'vpn.example.ru', fp: 'firefox', xhttpPath: 'p', ports: { vision: 443, hy2: 443, xhttp: 443 }, basalt: { port: 443 } };
   const lave = { ready: () => true, conf: () => ({ port: 58061, ip: laveIp }), outbound: () => ({ tag: 'proxy', protocol: 'hysteria', settings: { address: laveIp || srv.domain, port: 58061, version: 2 }, streamSettings: { security: 'tls', tlsSettings: { serverName: 'lave' } } }), needStocks: () => {} };
-  const nodes = createNodes({ db, xray, log: () => {}, dayOf: () => '2026-12-04', users, exits, server: () => srv, awg: { ready: () => false }, lave, net: () => ({ ips, main: [MAIN] }) });
+  const nodes = createNodes({ db, xray, log: () => {}, dayOf: () => '2026-12-04', users, exits, server: () => srv, awg: { ready: () => false }, lave, net: () => ({ ips, main: [MAIN], bind }) });
   exits.migrate?.();
   const st = { guard_on: '1', guard_ips: '198.51.100.20' };
   const guard = createGuard({ get: (k) => st[k], set: (k, v) => { st[k] = v }, agent: async (c) => { calls.push(c); return { code: fwCode, out: fwCode ? 'iptables: таблица mangle недоступна' : '' } },
@@ -49,7 +49,7 @@ test('добавить можно только свободный адрес с�
   assert.deepEqual(s.nodes.all(), []);
 });
 
-test('подключение на адресе: клиент идёт на его IP, имя сайта прежнее; запасной путь Basalt — только если на адресе есть XHTTP', async () => {
+test('подключение на адресе: клиент идёт на его IP, имя сайта прежнее; Basalt приходит вместе с запасным путём по TCP', async () => {
   const s = setup(), id = (await s.api('POST', '/api/nodes', { kind: 'addr', ip: EXTRA, name: 'Швеция 2' })).body.node;
   assert.equal((await s.api('POST', `/api/kits/${s.kit}/lines`, { out: id, proto: 'basalt' })).code, 400, 'на адресе ещё ничего не включено');
   await s.api('PATCH', `/api/nodes/${id}`, { protos: ['basalt', 'vision'] });
@@ -61,16 +61,22 @@ test('подключение на адресе: клиент идёт на ег�
   assert.equal(cfg.length, 3);
   const [b, v, m] = cfg.map((c) => c.outbounds.find((o) => o.settings?.vnext));
   assert.equal(b.settings.vnext[0].address, EXTRA); assert.equal(b.streamSettings.tlsSettings.serverName, 'vpn.example.ru');
-  assert.deepEqual(cfg[0].basalt, {}, 'XHTTP на адресе выключен: запасного пути по TCP нет');
+  assert.equal(cfg[0].basalt.tcp.settings.vnext[0].address, EXTRA, 'Basalt — это и запасной путь по TCP, без отдельного XHTTP');
+  assert.deepEqual(s.nodes.fwAddrs(), [{ ip: EXTRA, tcp: [443], udp: [443], open: false }]);
   assert.equal(v.settings.vnext[0].address, EXTRA); assert.equal(v.streamSettings.tlsSettings.serverName, 'vpn.example.ru');
   assert.equal(m.settings.vnext[0].address, 'vpn.example.ru', 'подключение самого сервера не тронуто');
   assert.deepEqual(s.nodes.userKinds(u), ['vision', 'xhttp'], 'входы — те же, что у сервера: Basalt ходит во вход XHTTP');
   const links = s.nodes.links(u, s.srv);
   assert.match(links[0], new RegExp(`@${EXTRA.replaceAll('.', '\\.')}:443\\?.*sni=vpn\\.example\\.ru`)); assert.match(links[1], /@vpn\.example\.ru:443/);
-  // включили XHTTP на адресе — запасной путь появился и тоже ведёт на этот адрес
-  await s.api('PATCH', `/api/nodes/${id}`, { protos: ['basalt', 'vision', 'xhttp'] });
-  const again = s.nodes.render(TPL, u, s.srv, { basalt: true });
-  assert.equal(again[0].basalt.tcp.settings.vnext[0].address, EXTRA);
+});
+
+test('входы слушают свой адрес («Второй IP») — порты дополнительного адреса пробрасываются на него; Lave со своим портом — нет', async () => {
+  const s = setup({ bind: MAIN }), id = (await s.api('POST', '/api/nodes', { kind: 'addr', ip: EXTRA, name: 'Швеция 2' })).body.node;
+  await s.api('PATCH', `/api/nodes/${id}`, { protos: ['basalt', 'lave'] });
+  assert.deepEqual(s.nodes.fwAddrs(), [{ ip: EXTRA, tcp: [443], udp: [443, 58061], open: false, to: MAIN, ftcp: [443], fudp: [443] }]);
+  assert.equal(addrsCmd(s.nodes.fwAddrs()), `addrs ${EXTRA}:443:443,58061:${MAIN}:443:443`);
+  await s.api('PATCH', `/api/nodes/${id}`, { protos: ['lave'] });
+  assert.equal(addrsCmd(s.nodes.fwAddrs()), `addrs ${EXTRA}:-:58061`, 'пробрасывать нечего');
 });
 
 test('протокол на адресе выключили или адрес пропал с сервера — подключение не выдаётся и объясняет почему', async () => {
