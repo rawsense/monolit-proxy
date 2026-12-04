@@ -3386,7 +3386,7 @@ button.alist-row { width: 100%; border: 0; background: none; font: inherit; colo
 #mp-page-nodes .app-head { margin-bottom: var(--sp-8) }
 
 /* Ноды: таблица как у пользователей; на узком списке — карточки без заливки трафика */
-#nd-sheet .sheet-head > div:first-child { flex: 1; min-width: 0 }
+#nd-sheet .sheet-head > div:first-child, #ad-sheet .sheet-head > div:first-child { flex: 1; min-width: 0 }
 .mp-nd-table .mp-hop-to { color: var(--text-muted) }
 /* приглушаем текст, а не ячейки: прозрачность ячейки бледнила и фон подсветки, строка шла пятнами */
 .mp-nd-table tr.is-down :is(.mp-who, .mp-what) { opacity: .55 }
