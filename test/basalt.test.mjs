@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb } from '../server/db.mjs';
 import { createExits } from '../server/exits.mjs';
-import { createNodes, XH_SOCK, XMUX, PAD_BASALT, PAD_ACCEPT } from '../server/nodes.mjs';
+import { createNodes, XH_SOCK, XMUX, XMUX_BASALT, XMUX_BASALT_NODE, PAD_BASALT, PAD_ACCEPT } from '../server/nodes.mjs';
 
 const TPL = { version: '1', tpl: '{"remarks":"${REMARK}","outbounds":[$PROXY_OUTBOUND]}', outbounds: {
   vision: '{"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"$DOMAIN","port":443,"users":[{"id":"$xray_uuid_vrv","flow":"xtls-rprx-vision","encryption":"none"}]}]},"streamSettings":{"network":"raw","security":"tls","tlsSettings":{"serverName":"$DOMAIN","fingerprint":"$fpBro"}}}',
@@ -54,7 +54,7 @@ test('подписка: Basalt только своему клиенту, HTTP/3 
   assert.equal(s.nodes.render(TPL, u, s.srv, {}).some((c) => c.remarks === 'Москва'), false);
   const c = s.nodes.render(TPL, u, s.srv, { basalt: true }).find((x) => x.remarks === 'Москва'), ob = c.outbounds[0], n = s.node();
   assert.deepEqual([ob.settings.vnext[0].address, ob.settings.vnext[0].port, ob.settings.vnext[0].users[0].flow], ['ru.example.ru', 443, undefined]);
-  assert.deepEqual(ob.streamSettings, { network: 'xhttp', security: 'tls', tlsSettings: { serverName: 'ru.example.ru', alpn: ['h3'], fingerprint: 'chrome' }, xhttpSettings: { path: '/' + n.xhttp_path, mode: 'auto', xmux: XMUX, xPaddingBytes: PAD_BASALT } });
+  assert.deepEqual(ob.streamSettings, { network: 'xhttp', security: 'tls', tlsSettings: { serverName: 'ru.example.ru', alpn: ['h3'], fingerprint: 'chrome' }, xhttpSettings: { path: '/' + n.xhttp_path, mode: 'auto', xmux: XMUX_BASALT_NODE, xPaddingBytes: PAD_BASALT } });
   const tcp = c.basalt.tcp;
   assert.equal(tcp.settings.vnext[0].address, '203.0.113.50');
   assert.equal(tcp.settings.vnext[0].users[0].id, ob.settings.vnext[0].users[0].id);
@@ -81,7 +81,7 @@ test('на основном сервере: Basalt идёт на домен се
   s.db.prepare("INSERT INTO kit_lines (kit_id, pos, name, out, via, proto) VALUES (?, 9, 'Швеция', 0, 0, 'basalt')").run(kit);
   const c = s.nodes.render(TPL, u, s.srv, { basalt: true }).find((x) => x.remarks === 'Швеция'), ob = c.outbounds[0];
   assert.deepEqual([ob.settings.vnext[0].address, ob.settings.vnext[0].port, ob.settings.vnext[0].users[0].id, ob.settings.vnext[0].users[0].flow], ['vpn.example.ru', 443, u.uuid, undefined]);
-  assert.deepEqual(ob.streamSettings, { network: 'xhttp', security: 'tls', tlsSettings: { serverName: 'vpn.example.ru', alpn: ['h3'], fingerprint: 'chrome' }, xhttpSettings: { path: '/mainpath', mode: 'stream-up', xmux: XMUX, xPaddingBytes: PAD_BASALT } });
+  assert.deepEqual(ob.streamSettings, { network: 'xhttp', security: 'tls', tlsSettings: { serverName: 'vpn.example.ru', alpn: ['h3'], fingerprint: 'chrome' }, xhttpSettings: { path: '/mainpath', mode: 'stream-up', xmux: XMUX_BASALT, xPaddingBytes: PAD_BASALT } });
   // запасной путь: обычный XHTTP этого сервера по TCP, тем же ключом
   const tcp = c.basalt.tcp;
   assert.deepEqual([tcp.settings.vnext[0].address, tcp.settings.vnext[0].users[0].id, tcp.streamSettings.network, tcp.streamSettings.security, tcp.streamSettings.xhttpSettings.path], ['vpn.example.ru', u.uuid, 'xhttp', 'tls', '/mainpath']);

@@ -62,7 +62,7 @@ test('подключение на адресе: клиент идёт на ег�
   const [b, v, m] = cfg.map((c) => c.outbounds.find((o) => o.settings?.vnext));
   assert.equal(b.settings.vnext[0].address, EXTRA); assert.equal(b.streamSettings.tlsSettings.serverName, 'vpn.example.ru');
   assert.equal(cfg[0].basalt.tcp.settings.vnext[0].address, EXTRA, 'Basalt — это и запасной путь по TCP, без отдельного XHTTP');
-  assert.deepEqual(s.nodes.fwAddrs(), [{ ip: EXTRA, tcp: [443], udp: [443], open: true }], 'защита по UDP на новом адресе снята сразу');
+  assert.deepEqual(s.nodes.fwAddrs(), [{ ip: EXTRA, tcp: [443, 80], udp: [443], open: true }], 'защита по UDP на новом адресе снята сразу');
   assert.equal(v.settings.vnext[0].address, EXTRA); assert.equal(v.streamSettings.tlsSettings.serverName, 'vpn.example.ru');
   assert.equal(m.settings.vnext[0].address, 'vpn.example.ru', 'подключение самого сервера не тронуто');
   assert.deepEqual(s.nodes.userKinds(u), ['vision', 'xhttp'], 'входы — те же, что у сервера: Basalt ходит во вход XHTTP');
@@ -73,8 +73,8 @@ test('подключение на адресе: клиент идёт на ег�
 test('входы слушают свой адрес («Второй IP») — порты дополнительного адреса пробрасываются на него; Lave со своим портом — нет', async () => {
   const s = setup({ bind: MAIN }), id = (await s.api('POST', '/api/nodes', { kind: 'addr', ip: EXTRA, name: 'Швеция 2' })).body.node;
   await s.api('PATCH', `/api/nodes/${id}`, { protos: ['basalt', 'lave'] });
-  assert.deepEqual(s.nodes.fwAddrs(), [{ ip: EXTRA, tcp: [443], udp: [443, 58061], open: true, to: MAIN, ftcp: [443], fudp: [443] }]);
-  assert.equal(addrsCmd(s.nodes.fwAddrs()), `addrs ${EXTRA}:443:443,58061:${MAIN}:443:443`);
+  assert.deepEqual(s.nodes.fwAddrs(), [{ ip: EXTRA, tcp: [443, 80], udp: [443, 58061], open: true, to: MAIN, ftcp: [443], fudp: [443] }]);
+  assert.equal(addrsCmd(s.nodes.fwAddrs()), `addrs ${EXTRA}:443,80:443,58061:${MAIN}:443:443`);
   await s.api('PATCH', `/api/nodes/${id}`, { protos: ['lave'] });
   assert.equal(addrsCmd(s.nodes.fwAddrs()), `addrs ${EXTRA}:-:58061`, 'пробрасывать нечего');
 });
@@ -106,8 +106,8 @@ test('файрвол: на адресе открыты только порты �
   assert.deepEqual(s.nodes.fwAddrs(), [{ ip: EXTRA, tcp: [], udp: [58061], open: true }], 'Lave сидит на этом адресе своей настройкой');
   assert.equal(s.calls[0], `addrs ${EXTRA}:-:58061`);
   await s.api('PATCH', `/api/nodes/${id}`, { protos: ['basalt', 'xhttp'], open: true });
-  assert.deepEqual(s.nodes.fwAddrs(), [{ ip: EXTRA, tcp: [443], udp: [443, 58061], open: true }]);
-  assert.equal(s.calls.at(-2), `addrs ${EXTRA}:443:443,58061`);
+  assert.deepEqual(s.nodes.fwAddrs(), [{ ip: EXTRA, tcp: [443, 80], udp: [443, 58061], open: true }]);
+  assert.equal(s.calls.at(-2), `addrs ${EXTRA}:443,80:443,58061`);
   assert.equal(s.calls.at(-1), `guard 443,58061 198.51.100.20 ${EXTRA}`, 'вход по UDP на этот адрес открыт всем');
   await s.api('DELETE', `/api/nodes/${id}`);
   assert.equal(s.calls.at(-2), 'addrs off'); assert.equal(s.calls.at(-1), 'guard 443,58061 198.51.100.20');

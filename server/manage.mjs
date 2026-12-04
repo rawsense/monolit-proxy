@@ -407,7 +407,9 @@ export function createManager({ db, xray, queue, activeUsers, log, onRestart }) 
       const sock = String(xh.listen || '').split(',')[0];
       return { listen: `${hy.listen || '0.0.0.0'}:${hy.port}`, cert: c.certificateFile, key: c.keyFile, path: xh.streamSettings?.xhttpSettings?.path || '',
         tunnel: /^[/@]/.test(sock) ? 'unix:' + sock : `tcp:${sock || '127.0.0.1'}:${xh.port}`, realIp: true,
-        page: `http://127.0.0.1:${Number(String(process.env.MP_LISTEN || '').split(':').pop()) || 7380}${H3_MARK}` };
+        page: `http://127.0.0.1:${Number(String(process.env.MP_LISTEN || '').split(':').pop()) || 7380}${H3_MARK}`,
+        // при входе Reality сайт по TCP отдаёт nginx на своём сокете: страницу по HTTP/3 берём там же, чтобы ответы совпадали
+        ...(s.reality ? { pageSock: SOCK_TLS, pageTls: true } : {}) };
     },
     // положить сборку и настройки, запустить; перезапуск — только когда что-то из них сменилось (обновление, другой путь)
     async start(s) {

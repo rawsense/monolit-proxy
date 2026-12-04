@@ -40,6 +40,11 @@ type config struct {
 	Proxy  bool   `json:"proxy"`  // слать входу строку PROXY с адресом человека (у входа acceptProxyProtocol)
 	RealIP bool   `json:"realIp"` // или называть адрес заголовками X-Real-IP и X-Forwarded-For (вход основного сервера верит им, как от nginx)
 	Page   string `json:"page"`   // страница сайта для посторонних: «http://127.0.0.1:8081»
+	// Страница через тот же вход веб-сервера, куда попадает посетитель по TCP: сокет nginx, перед запросом строка PROXY
+	// с адресом человека. Тогда ответы по HTTP/3 и по TCP — от одного сервера и совпадают до мелочей (сжатие, HEAD,
+	// отказ на слишком длинный адрес). Задан — page не используется
+	PageSock string `json:"pageSock"` // «/dev/shm/monolit-tls.sock»
+	PageTLS  bool   `json:"pageTls"`  // на сокете TLS (сайт для входа Reality)
 }
 
 // Сертификат перечитывается, когда файл обновился: продление не должно требовать перезапуска
@@ -84,6 +89,38 @@ type connKey struct{}
 type upstream struct {
 	once sync.Once
 	t    *http2.Transport
+	site sync.Once
+	s    *http2.Transport
+	sni  string // имя сайта из рукопожатия человека: с ним же идём к веб-серверу
+}
+
+// Связь с веб-сервером за страницей — тоже своя на соединение человека: в её начале его адрес
+func (u *upstream) page(cfg *config, remote, local net.Addr) *http2.Transport {
+	u.site.Do(func() {
+		u.s = &http2.Transport{
+			AllowHTTP: true,
+			DialTLSContext: func(ctx context.Context, _, _ string, _ *tls.Config) (net.Conn, error) {
+				c, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "unix", cfg.PageSock)
+				if err != nil {
+					return nil, err
+				}
+				if _, err := c.Write([]byte(proxyLine(remote, local))); err != nil {
+					c.Close()
+					return nil, err
+				}
+				if !cfg.PageTLS {
+					return c, nil
+				}
+				t := tls.Client(c, &tls.Config{ServerName: u.sni, InsecureSkipVerify: true, NextProtos: []string{"h2"}}) // свой сокет на этой же машине
+				if err := t.HandshakeContext(ctx); err != nil {
+					c.Close()
+					return nil, err
+				}
+				return t, nil
+			},
+		}
+	})
+	return u.s
 }
 
 func (u *upstream) transport(cfg *config, remote, local net.Addr) *http2.Transport {
@@ -144,7 +181,7 @@ func main() {
 		log.Fatal("настройки: нужен path вида /секрет и tunnel вида unix:путь или tcp:адрес")
 	}
 	page, err := url.Parse(cfg.Page)
-	if err != nil || page.Host == "" {
+	if cfg.PageSock == "" && (err != nil || page.Host == "") {
 		log.Fatalf("настройки: page — адрес страницы сайта: %v", err)
 	}
 	quiet := log.New(io.Discard, "", 0) // обрыв со стороны человека — не событие, журнал им не засоряем
@@ -165,11 +202,29 @@ func main() {
 		ErrorLog:     quiet,
 	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u, _ := r.Context().Value(connKey{}).(*upstream)
 		if r.URL.Path != cfg.Path && !strings.HasPrefix(r.URL.Path, cfg.Path+"/") {
-			toPage.ServeHTTP(w, r)
+			if cfg.PageSock == "" || u == nil {
+				toPage.ServeHTTP(w, r)
+				return
+			}
+			remote, _ := net.ResolveUDPAddr("udp", r.RemoteAddr)
+			local, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+			scheme := "http"
+			if cfg.PageTLS {
+				scheme = "https"
+			}
+			(&httputil.ReverseProxy{
+				Rewrite: func(p *httputil.ProxyRequest) { // запрос уходит как пришёл: тот же путь, то же имя сайта, те же заголовки
+					p.Out.URL.Scheme, p.Out.URL.Host = scheme, r.Host
+					p.Out.Host = r.Host
+				},
+				Transport:    u.page(cfg, remote, local),
+				ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) { w.WriteHeader(http.StatusBadGateway) },
+				ErrorLog:     quiet,
+			}).ServeHTTP(w, r)
 			return
 		}
-		u, _ := r.Context().Value(connKey{}).(*upstream)
 		if u == nil {
 			w.WriteHeader(http.StatusBadGateway)
 			return
@@ -205,17 +260,24 @@ func main() {
 	srv := &http3.Server{
 		Handler: handler,
 		ConnContext: func(ctx context.Context, c *quic.Conn) context.Context {
-			u := &upstream{}
-			go func() { // человек ушёл — связь с Xray закрыть
+			u := &upstream{sni: c.ConnectionState().TLS.ServerName}
+			go func() { // человек ушёл — связи с Xray и веб-сервером закрыть
 				<-c.Context().Done()
 				if u.t != nil {
 					u.t.CloseIdleConnections()
+				}
+				if u.s != nil {
+					u.s.CloseIdleConnections()
 				}
 			}()
 			return context.WithValue(context.WithValue(ctx, connKey{}, u), http.LocalAddrContextKey, c.LocalAddr())
 		},
 	}
-	log.Printf("ворота слушают UDP %s, туннель %s → %s, страница %s", cfg.Listen, cfg.Path, cfg.Tunnel, cfg.Page)
+	site := cfg.Page
+	if cfg.PageSock != "" {
+		site = "через " + cfg.PageSock
+	}
+	log.Printf("ворота слушают UDP %s, туннель %s → %s, страница %s", cfg.Listen, cfg.Path, cfg.Tunnel, site)
 	for {
 		conn, err := ln.Accept(context.Background())
 		if err != nil {

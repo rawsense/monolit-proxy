@@ -34,6 +34,11 @@ export const XMUX = { maxConcurrency: '16-32', hMaxRequestTimes: '600-900', hMax
 // (запись его fetch 01.12.2026). Basalt шлёт 8–160, запросы получаются 420–610. Вход принимает от 8 до 1000: и новую
 // набивку, и прежнюю — иначе обычный XHTTP у людей с необновлённой подпиской получил бы отказ («invalid padding»)
 export const PAD_BASALT = '8-160', PAD_ACCEPT = '8-1000';
+// Basalt держит одно соединение QUIC на сайт, как Chrome: до 100 потоков разом (у подключения их два), без смены
+// соединения по числу запросов и по возрасту. С общим XMUX занятый телефон открывал второе соединение к тому же сайту
+export const XMUX_BASALT = { maxConcurrency: '40-48' };
+// у ноды Basalt шлёт отправку отдельными запросами (packet-up), потоков на подключение больше — предел ниже
+export const XMUX_BASALT_NODE = { maxConcurrency: '16-32' };
 const VISION_PORT = 8443;                                      // 443 на ноде занят Reality
 // Агент ноды ходит на основной сервер через тот же туннель, что и люди: отдельный curl раз в 30 секунд к тому же
 // адресу и порту, что и туннель, — примета (30.11.2026). Им же пользуется страница ноды (mirror.py, HTTP CONNECT):
@@ -279,14 +284,14 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
           const mainTcp = parsed.outbounds.xhttp ? renderOne(parsed, 'xhttp', { user: lineUser(u, l), server: srv }, { remark: l.name }).outbounds.find((o) => o.settings?.vnext) : null;
           out.push(Object.assign(renderOne(parsed, 'vision', { user: lineUser(u, l), server: srv }, { remark: l.name, outbound: (ob) => {
             const v = ob.settings.vnext[0]; v.address = srv.domain; v.port = srv.basalt.port; delete v.users[0].flow;
-            ob.streamSettings = { network: 'xhttp', security: 'tls', tlsSettings: { serverName: srv.domain, alpn: ['h3'], fingerprint: 'chrome' }, xhttpSettings: { path: '/' + srv.xhttpPath, mode: 'stream-up', xmux: XMUX, xPaddingBytes: PAD_BASALT } };
+            ob.streamSettings = { network: 'xhttp', security: 'tls', tlsSettings: { serverName: srv.domain, alpn: ['h3'], fingerprint: 'chrome' }, xhttpSettings: { path: '/' + srv.xhttpPath, mode: 'stream-up', xmux: XMUX_BASALT, xPaddingBytes: PAD_BASALT } };
           } }), { basalt: mainTcp ? { tcp: mainTcp } : {} }));   // пометка для клиента: это Basalt, а не обычный XHTTP
           continue;
         }
         const uid = lineUuid(u.uuid, l.id), fp = srv.fp || 'firefox';
         const cfg = renderOne(parsed, 'vision', { user: lineUser(u, l), server: srv }, { remark: l.name, outbound: (ob) => {
           const v = ob.settings.vnext[0]; v.address = n.domain; v.port = 443; v.users[0].id = uid; delete v.users[0].flow;
-          ob.streamSettings = { network: 'xhttp', security: 'tls', tlsSettings: { serverName: n.domain, alpn: ['h3'], fingerprint: 'chrome' }, xhttpSettings: { path: '/' + n.xhttp_path, mode: 'auto', xmux: XMUX, xPaddingBytes: PAD_BASALT } };   // одно соединение QUIC на много запросов, как у браузера с сайтом: без xmux Xray открывал новое на каждое соединение приложения (запись с моста 01.12.2026: 20 рукопожатий за 30 с)
+          ob.streamSettings = { network: 'xhttp', security: 'tls', tlsSettings: { serverName: n.domain, alpn: ['h3'], fingerprint: 'chrome' }, xhttpSettings: { path: '/' + n.xhttp_path, mode: 'auto', xmux: XMUX_BASALT_NODE, xPaddingBytes: PAD_BASALT } };   // одно соединение QUIC на много запросов, как у браузера с сайтом: без xmux Xray открывал новое на каждое соединение приложения (запись с моста 01.12.2026: 20 рукопожатий за 30 с)
         } });
         // запасной путь, когда UDP душат: тот же вход XHTTP ноды, но по TCP внутри Reality. Ключ человека тот же
         if (!selfAddr(n.addr, ownCached())) {
@@ -514,6 +519,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
       if (ps.includes('hy2') && d.hy2) udp.add(d.hy2.port || 443);
       if (ps.includes('basalt') && d.basalt) { udp.add(d.basalt.port || 443); if (d.xhttp) tcp.add(443) }   // Basalt — это и запасной путь по TCP
       const fwd = via && (tcp.size || udp.size) ? { to: bind, ftcp: [...tcp], fudp: [...udp] } : {};
+      if (tcp.has(443)) tcp.add(80);   // сайт с 443 без 80 не бывает: там переадресация на https (nginx слушает 80 на всех адресах)
       if ((ps.includes('awg') || boundIp(awg) === a.addr) && d.awg?.port) udp.add(d.awg.port);
       if ((ps.includes('lave') || boundIp(lave) === a.addr) && d.lave?.port) udp.add(d.lave.port);
       return { ip: a.addr, tcp: [...tcp], udp: [...udp], open: !!a.open, ...fwd };
