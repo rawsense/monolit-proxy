@@ -84,6 +84,18 @@ func (s *certStore) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 
 type connKey struct{}
 
+// Ответ на HEAD: заголовки уходят сразу. Иначе сервер HTTP/3, не дождавшись тела, сам дописывает «content-length: 0»,
+// которого в ответе веб-сервера нет
+type headOnly struct{ http.ResponseWriter }
+
+func (h headOnly) WriteHeader(code int) {
+	h.ResponseWriter.WriteHeader(code)
+	if f, ok := h.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+func (h headOnly) Unwrap() http.ResponseWriter { return h.ResponseWriter }
+
 // Связь с входом XHTTP — своя на каждое соединение человека: в её начале идёт строка PROXY с его адресом,
 // поэтому делить одну связь на разных людей нельзя (счёт устройств в админке идёт по адресу)
 type upstream struct {
@@ -214,15 +226,21 @@ func main() {
 			if cfg.PageTLS {
 				scheme = "https"
 			}
-			(&httputil.ReverseProxy{
+			site := &httputil.ReverseProxy{
 				Rewrite: func(p *httputil.ProxyRequest) { // запрос уходит как пришёл: тот же путь, то же имя сайта, те же заголовки
 					p.Out.URL.Scheme, p.Out.URL.Host = scheme, r.Host
 					p.Out.Host = r.Host
 				},
-				Transport:    u.page(cfg, remote, local),
-				ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) { w.WriteHeader(http.StatusBadGateway) },
+				Transport: u.page(cfg, remote, local),
+				// веб-сервер оборвал запрос без ответа (так nginx по HTTP/2 поступает со слишком длинным адресом) — обрываем
+				// и мы: своего ответа, непохожего на его, не сочиняем
+				ErrorHandler: func(http.ResponseWriter, *http.Request, error) { panic(http.ErrAbortHandler) },
 				ErrorLog:     quiet,
-			}).ServeHTTP(w, r)
+			}
+			if r.Method == http.MethodHead {
+				w = headOnly{w}
+			}
+			site.ServeHTTP(w, r)
 			return
 		}
 		if u == nil {
