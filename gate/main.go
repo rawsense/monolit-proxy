@@ -415,6 +415,14 @@ func main() {
 		}
 		byName[strings.ToLower(c.Name)] = s
 	}
+	var names []string
+	if c, _ := certs.get(nil); c != nil && c.Leaf != nil {
+		names = c.Leaf.DNSNames
+	}
+	for n := range byName {
+		names = append(names, n)
+	}
+	ticketsFromSite(cfg, names)
 	pick := func(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
 		if s := byName[strings.ToLower(h.ServerName)]; s != nil {
 			return s.get(h)
