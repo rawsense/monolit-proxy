@@ -10,7 +10,6 @@ import (
 	"github.com/apernet/quic-go/internal/protocol"
 	"github.com/apernet/quic-go/internal/utils/ringbuffer"
 	"github.com/apernet/quic-go/internal/wire"
-	"github.com/apernet/quic-go/quicvarint"
 )
 
 const (
@@ -144,12 +143,7 @@ func (f *framer) Append(
 	f.mutex.Unlock()
 	f.controlFrameMutex.Unlock()
 
-	if lastFrame.Frame != nil {
-		// account for the smaller size of the last STREAM frame
-		streamFrameLen -= lastFrame.Frame.Length(v)
-		lastFrame.Frame.DataLenPresent = false
-		streamFrameLen += lastFrame.Frame.Length(v)
-	}
+	_ = lastFrame // monolit: длину у последнего кадра не убираем, nginx пишет её всегда
 
 	return frames, streamFrames, controlFrameLen + streamFrameLen
 }
@@ -254,10 +248,6 @@ func (f *framer) getNextStreamFrame(maxLen protocol.ByteCount, v protocol.Versio
 	if !ok {
 		return ackhandler.StreamFrame{}, nil
 	}
-	// For the last STREAM frame, we'll remove the DataLen field later.
-	// Therefore, we can pretend to have more bytes available when popping
-	// the STREAM frame (which will always have the DataLen set).
-	maxLen += protocol.ByteCount(quicvarint.Len(uint64(maxLen)))
 	frame, blocked, hasMoreData := str.popStreamFrame(maxLen, v)
 	if hasMoreData { // put the stream back in the queue (at the end)
 		f.streamQueue.PushBack(id)

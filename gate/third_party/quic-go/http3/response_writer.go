@@ -45,6 +45,7 @@ type responseWriter struct {
 	trailerWritten bool // set once the response trailers has been serialized to the stream
 
 	hijacked bool // set on HTTPStream is called
+	finished bool // monolit: конец потока уже ушёл вместе с последним куском
 
 	logger *slog.Logger
 }
@@ -160,58 +161,123 @@ func (w *responseWriter) Write(p []byte) (int, error) {
 			return len(p), nil
 		}
 	}
-	return w.doWrite(p)
+	// monolit: тело известной длины дописано — конец потока уходит с этим же куском
+	return w.doWrite(p, w.contentLen != 0 && w.numWritten == w.contentLen && !w.hasTrailers())
 }
 
-func (w *responseWriter) doWrite(p []byte) (int, error) {
+// WriteLast (monolit): последний кусок тела, когда длина заранее неизвестна, а пишущий знает, что дальше ничего нет
+func (w *responseWriter) WriteLast(p []byte) (int, error) {
+	if w.finished || w.isHead || !w.headerComplete || w.hasTrailers() || !bodyAllowedForStatus(w.status) {
+		return w.Write(p)
+	}
+	w.numWritten += int64(len(p))
+	if w.contentLen != 0 && w.numWritten > w.contentLen {
+		return 0, http.ErrContentLength
+	}
+	return w.doWrite(p, true)
+}
+
+func (w *responseWriter) hasTrailers() bool {
+	if len(w.trailers) > 0 {
+		return true
+	}
+	if _, ok := w.header["Trailer"]; ok {
+		return true
+	}
+	for k := range w.header {
+		if strings.HasPrefix(k, http.TrailerPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// finish (monolit): обработчик вернулся. Всё, что ещё не ушло, уходит вместе с концом потока
+func (w *responseWriter) finish() {
+	if w.finished {
+		return
+	}
+	if !w.headerComplete {
+		w.WriteHeader(http.StatusOK)
+	}
+	if _, err := w.doWrite(nil, !w.hasTrailers()); err != nil && w.logger != nil {
+		w.logger.Debug("could not flush to stream", "error", err)
+	}
+}
+
+// doWrite (monolit): заголовки, заголовок кадра данных и сами данные идут в поток одной записью. Отдельными записями
+// они расходились по отдельным пакетам: короткий пакет с заголовками перед телом, пакет из трёх байт перед каждым
+// куском, пустой пакет с концом потока. nginx так не шлёт
+func (w *responseWriter) doWrite(p []byte, last bool) (int, error) {
+	if w.finished {
+		if len(p) > 0 {
+			return 0, http.ErrContentLength
+		}
+		return 0, nil
+	}
+	var out []byte
 	if !w.headerWritten {
 		w.sniffContentType(w.smallResponseBuf)
-		if err := w.writeHeader(w.status); err != nil {
+		hdr, err := w.headerBytes(w.status)
+		if err != nil {
 			return 0, maybeReplaceError(err)
 		}
+		out = hdr
 		w.headerWritten = true
 	}
 
 	l := uint64(len(w.smallResponseBuf) + len(p))
-	if l == 0 {
-		return 0, nil
-	}
-	df := &dataFrame{Length: l}
-	w.buf = w.buf[:0]
-	w.buf = df.Append(w.buf)
-	if w.str.qlogger != nil {
-		w.str.qlogger.RecordEvent(qlog.FrameCreated{
-			StreamID: w.str.StreamID(),
-			Raw:      qlog.RawInfo{Length: len(w.buf) + int(l), PayloadLength: int(l)},
-			Frame:    qlog.Frame{Frame: qlog.DataFrame{}},
-		})
-	}
-	if _, err := w.str.writeUnframed(w.buf); err != nil {
-		return 0, maybeReplaceError(err)
-	}
-	if len(w.smallResponseBuf) > 0 {
-		if _, err := w.str.writeUnframed(w.smallResponseBuf); err != nil {
-			return 0, maybeReplaceError(err)
+	if l > 0 {
+		df := &dataFrame{Length: l}
+		w.buf = w.buf[:0]
+		w.buf = df.Append(w.buf)
+		if w.str.qlogger != nil {
+			w.str.qlogger.RecordEvent(qlog.FrameCreated{
+				StreamID: w.str.StreamID(),
+				Raw:      qlog.RawInfo{Length: len(w.buf) + int(l), PayloadLength: int(l)},
+				Frame:    qlog.Frame{Frame: qlog.DataFrame{}},
+			})
 		}
+		out = append(out, w.buf...)
+		out = append(out, w.smallResponseBuf...)
+		out = append(out, p...)
 		w.smallResponseBuf = nil
 	}
-	var n int
-	if len(p) > 0 {
-		var err error
-		n, err = w.str.writeUnframed(p)
-		if err != nil {
-			return n, maybeReplaceError(err)
-		}
+	if len(out) == 0 && !last {
+		return 0, nil
 	}
-	return n, nil
+	var err error
+	if last {
+		w.finished = true
+		if len(out) == 0 {
+			err = w.str.Close()
+		} else {
+			_, err = w.str.writeLastUnframed(out)
+		}
+	} else {
+		_, err = w.str.writeUnframed(out)
+	}
+	if err != nil {
+		return 0, maybeReplaceError(err)
+	}
+	return len(p), nil
 }
 
 func (w *responseWriter) writeHeader(status int) error {
+	buf, err := w.headerBytes(status)
+	if err != nil {
+		return err
+	}
+	_, err = w.str.writeUnframed(buf)
+	return err
+}
+
+func (w *responseWriter) headerBytes(status int) ([]byte, error) {
 	var headerFields []qlog.HeaderField // only used for qlog
 	var headers bytes.Buffer
 	enc := qpack.NewEncoder(&headers)
 	if err := enc.WriteField(qpack.HeaderField{Name: ":status", Value: strconv.Itoa(status)}); err != nil {
-		return err
+		return nil, err
 	}
 	if w.str.qlogger != nil {
 		headerFields = append(headerFields, qlog.HeaderField{Name: ":status", Value: strconv.Itoa(status)})
@@ -241,7 +307,7 @@ func (w *responseWriter) writeHeader(status int) error {
 			name := strings.ToLower(k)
 			value := v[index]
 			if err := enc.WriteField(qpack.HeaderField{Name: name, Value: value}); err != nil {
-				return err
+				return nil, err
 			}
 			if w.str.qlogger != nil {
 				headerFields = append(headerFields, qlog.HeaderField{Name: name, Value: value})
@@ -257,15 +323,14 @@ func (w *responseWriter) writeHeader(status int) error {
 		qlogCreatedHeadersFrame(w.str.qlogger, w.str.StreamID(), len(buf), headers.Len(), headerFields)
 	}
 
-	_, err := w.str.writeUnframed(buf)
-	return err
+	return buf, nil
 }
 
 func (w *responseWriter) FlushError() error {
 	if !w.headerComplete {
 		w.WriteHeader(http.StatusOK)
 	}
-	_, err := w.doWrite(nil)
+	_, err := w.doWrite(nil, false)
 	return err
 }
 

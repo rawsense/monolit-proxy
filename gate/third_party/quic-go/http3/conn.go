@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/quic-go/qpack"
 	"io"
 	"log/slog"
 	"maps"
@@ -43,6 +44,7 @@ type rawConn struct {
 	onStreamsEmpty func()
 
 	settings         *Settings
+	qpackDec         *qpack.Decoder // monolit: декодер с таблицей, см. Server.QPACKTableCapacity
 	receivedSettings chan struct{}
 
 	qlogger   qlogwriter.Recorder
@@ -173,7 +175,15 @@ func (c *rawConn) handleUnidirectionalStream(str *quic.ReceiveStream, isServer b
 		if isFirst := c.rcvdQPACKEncoderStr.CompareAndSwap(false, true); !isFirst {
 			c.CloseWithError(quic.ApplicationErrorCode(ErrCodeStreamCreationError), "duplicate QPACK encoder stream")
 		}
-		// Our QPACK implementation doesn't use the dynamic table yet.
+		if c.qpackDec != nil { // monolit: команды таблицы заголовков от клиента
+			err := c.qpackDec.ReadEncoderStream(str)
+			switch {
+			case errors.Is(err, qpack.ErrEncoderStream):
+				c.CloseWithError(quic.ApplicationErrorCode(0x201), "")
+			case err == io.EOF:
+				c.CloseWithError(quic.ApplicationErrorCode(ErrCodeClosedCriticalStream), "")
+			}
+		}
 		return
 	case streamTypeQPACKDecoderStream:
 		if isFirst := c.rcvdQPACKDecoderStr.CompareAndSwap(false, true); !isFirst {

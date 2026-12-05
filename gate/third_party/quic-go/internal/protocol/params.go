@@ -133,7 +133,7 @@ const DefaultConnectionIDLength = 4
 const MaxActiveConnectionIDs = 4
 
 // MaxIssuedConnectionIDs is the maximum number of connection IDs that we're issuing at the same time.
-const MaxIssuedConnectionIDs = 6
+const MaxIssuedConnectionIDs = 8 // monolit: как NGX_QUIC_MAX_SERVER_IDS
 
 // PacketsPerConnectionID is the number of packets we send using one connection ID.
 // If the peer provices us with enough new connection IDs, we switch to a new connection ID.

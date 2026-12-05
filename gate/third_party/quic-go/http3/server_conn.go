@@ -136,7 +136,7 @@ func (c *RawServerConn) handleRequestStream(str *stateTrackingStream) {
 		str.CancelWrite(quic.StreamErrorCode(ErrCodeRequestIncomplete))
 		return
 	}
-	decodeFn := decoder.Decode(headerBlock)
+	decodeFn := decoder.DecodeStream(str.Context(), uint64(str.StreamID()), headerBlock, maxHeaderBytes)
 	var hfs []qpack.HeaderField
 	if qlogger != nil {
 		hfs = make([]qpack.HeaderField, 0, 16)
@@ -158,6 +158,10 @@ func (c *RawServerConn) handleRequestStream(str *stateTrackingStream) {
 		var qpackErr *qpackError
 		if errors.As(err, &qpackErr) {
 			errCode = ErrCodeQPACKDecompressionFailed
+		}
+		if errors.Is(err, qpack.ErrBlocked) { // monolit: слишком много запросов ждут таблицу — nginx рвёт соединение
+			conn.CloseWithError(quic.ApplicationErrorCode(ErrCodeQPACKDecompressionFailed), "too many blocked streams")
+			return
 		}
 		str.CancelRead(quic.StreamErrorCode(errCode))
 		str.CancelWrite(quic.StreamErrorCode(errCode))
@@ -234,12 +238,13 @@ func (c *RawServerConn) handleRequestStream(str *stateTrackingStream) {
 	}
 
 	// response not written to the client yet, set Content-Length
-	if !r.headerWritten {
+	// monolit: на HEAD длину не сочиняем — в ответе веб-сервера либо есть настоящая, либо нет никакой
+	if !r.headerWritten && !r.isHead {
 		if _, haveCL := r.header["Content-Length"]; !haveCL {
 			r.header.Set("Content-Length", strconv.FormatInt(r.numWritten, 10))
 		}
 	}
-	r.Flush()
+	r.finish()
 	r.flushTrailers()
 
 	// If the EOF was read by the handler, CancelRead() is a no-op.

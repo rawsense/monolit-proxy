@@ -8,8 +8,6 @@ import (
 	"log"
 	"net"
 	"net/netip"
-	"os"
-	"strconv"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -59,10 +57,8 @@ func inspectWriteBuffer(c syscall.RawConn) (int, error) {
 	return size, serr
 }
 
-func isECNDisabledUsingEnv() bool {
-	disabled, err := strconv.ParseBool(os.Getenv("QUIC_GO_DISABLE_ECN"))
-	return err == nil && disabled
-}
+// monolit: метки ECN на пакетах не ставим и не считаем — nginx этого не делает, а метка видна в заголовке IP
+func isECNDisabledUsingEnv() bool { return true }
 
 type oobConn struct {
 	OOBCapablePacketConn

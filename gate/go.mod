@@ -18,3 +18,6 @@ require (
 
 // своя копия: ворота объявляют о себе в рукопожатии QUIC то же, что nginx (internal/wire/transport_parameters.go)
 replace github.com/apernet/quic-go => ./third_party/quic-go
+
+// своя копия: разбор заголовков с таблицей (dynamic.go), без него нельзя объявить те же настройки HTTP/3, что nginx
+replace github.com/quic-go/qpack => ./third_party/qpack

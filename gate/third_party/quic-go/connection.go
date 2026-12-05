@@ -38,7 +38,7 @@ type cryptoStreamHandler interface {
 	ChangeConnectionID(protocol.ConnectionID)
 	SetLargest1RTTAcked(protocol.PacketNumber) error
 	SetHandshakeConfirmed()
-	GetSessionTicket() ([]byte, error)
+	GetSessionTicket() ([][]byte, error)
 	NextEvent() handshake.Event
 	DiscardInitialKeys()
 	HandleMessage([]byte, protocol.EncryptionLevel) error
@@ -185,6 +185,8 @@ type Conn struct {
 	ctx                   context.Context
 	ctxCancel             context.CancelCauseFunc
 	handshakeCompleteChan chan struct{}
+	hsStreams             []*SendStream // monolit: потоки из Config.HandshakeStreams
+	firstPacketAcked      bool
 
 	undecryptablePackets          []receivedPacketWithDatagramID // undecryptable packets, waiting for a change in encryption level
 	undecryptablePacketsToProcess []receivedPacketWithDatagramID
@@ -963,11 +965,14 @@ func (c *Conn) handleHandshakeComplete(now monotime.Time) error {
 		return err
 	}
 
-	ticket, err := c.cryptoStreamHandler.GetSessionTicket()
+	// monolit: первый пакет после рукопожатия — как у nginx (ngx_quic_ssl.c, ngx_http_v3_init): билеты сессии каждый
+	// своим кадром, HANDSHAKE_DONE, все идентификаторы соединения разом, служебные потоки HTTP/3. NEW_TOKEN nginx без
+	// retry не шлёт
+	tickets, err := c.cryptoStreamHandler.GetSessionTicket()
 	if err != nil {
 		return err
 	}
-	if ticket != nil { // may be nil if session tickets are disabled via tls.Config.SessionTicketsDisabled
+	for _, ticket := range tickets { // пусто, если билеты выключены (tls.Config.SessionTicketsDisabled)
 		c.oneRTTStream.Write(ticket)
 		for c.oneRTTStream.HasData() {
 			if cf := c.oneRTTStream.PopCryptoFrame(protocol.MaxPostHandshakeCryptoFrameSize); cf != nil {
@@ -975,14 +980,36 @@ func (c *Conn) handleHandshakeComplete(now monotime.Time) error {
 			}
 		}
 	}
-	token, err := c.tokenGenerator.NewToken(c.conn.RemoteAddr(), c.rttStats.SmoothedRTT())
-	if err != nil {
+	c.queueControlFrame(&wire.HandshakeDoneFrame{})
+	if err := c.connIDGenerator.SetMaxActiveConnIDs(c.peerParams.ActiveConnectionIDLimit); err != nil {
 		return err
 	}
-	c.queueControlFrame(&wire.NewTokenFrame{Token: token})
-	c.queueControlFrame(&wire.HandshakeDoneFrame{})
+	for _, first := range c.config.HandshakeStreams {
+		str, err := c.streamsMap.OpenUniStream()
+		if err != nil {
+			break
+		}
+		if _, err := str.Write(first); err != nil { // короткая запись: ложится в буфер потока и сразу возвращается
+			break
+		}
+		c.hsStreams = append(c.hsStreams, str)
+	}
+	if c.config.HandshakePad > 0 {
+		c.queueControlFrame(padFrame(c.config.HandshakePad))
+	}
 	return nil
 }
+
+// padFrame (monolit): кадры PADDING — нулевые байты
+type padFrame int
+
+func (f padFrame) Append(b []byte, _ protocol.Version) ([]byte, error) {
+	return append(b, make([]byte, int(f))...), nil
+}
+func (f padFrame) Length(protocol.Version) protocol.ByteCount { return protocol.ByteCount(f) }
+
+// HandshakeStreams (monolit): потоки, открытые по Config.HandshakeStreams. Читать после HandshakeComplete
+func (c *Conn) HandshakeStreams() []*SendStream { return c.hsStreams }
 
 func (c *Conn) handleHandshakeConfirmed(now monotime.Time) error {
 	// Drop initial keys.
@@ -1037,6 +1064,12 @@ func (c *Conn) handlePackets() (wasProcessed bool, _ error) {
 		c.receivedPacketMx.Lock()
 		hasMorePackets = !c.receivedPackets.Empty()
 		if !hasMorePackets {
+			break
+		}
+		// monolit: первый пакет соединения nginx подтверждает сразу, не дожидаясь второго. Приветствие Chrome в один
+		// пакет не помещается, и первым от nginx приходит короткий пакет с одним подтверждением
+		if c.perspective == protocol.PerspectiveServer && !c.firstPacketAcked {
+			c.firstPacketAcked = true
 			break
 		}
 		// Prioritize sending of new CRYPTO data.
@@ -2435,7 +2468,9 @@ func (c *Conn) applyTransportParameters() {
 	c.frameParser.SetAckDelayExponent(params.AckDelayExponent)
 	c.connFlowController.UpdateSendWindow(params.InitialMaxData)
 	c.rttStats.SetMaxAckDelay(params.MaxAckDelay)
-	c.connIDGenerator.SetMaxActiveConnIDs(params.ActiveConnectionIDLimit)
+	if c.perspective == protocol.PerspectiveClient { // monolit: сервер выдаёт идентификаторы после рукопожатия, как nginx
+		c.connIDGenerator.SetMaxActiveConnIDs(params.ActiveConnectionIDLimit)
+	}
 	if params.StatelessResetToken != nil {
 		c.connIDManager.SetStatelessResetToken(*params.StatelessResetToken)
 	}
@@ -2444,15 +2479,22 @@ func (c *Conn) applyTransportParameters() {
 		// Retire the connection ID.
 		c.connIDManager.AddFromPreferredAddress(params.PreferredAddress.ConnectionID, params.PreferredAddress.StatelessResetToken)
 	}
-	maxPacketSize := protocol.ByteCount(protocol.MaxPacketBufferSize)
-	if params.MaxUDPPayloadSize > 0 && params.MaxUDPPayloadSize < maxPacketSize {
-		maxPacketSize = params.MaxUDPPayloadSize
+	// monolit: верхняя граница поиска — то, что объявил клиент, как у nginx; отправить можно не больше MTU сети
+	maxPacketSize := params.MaxUDPPayloadSize
+	if maxPacketSize == 0 {
+		maxPacketSize = 65527
+	}
+	limit := protocol.ByteCount(1500 - 40 - 8)
+	if a, ok := c.conn.RemoteAddr().(*net.UDPAddr); ok && a.IP.To4() != nil {
+		limit = 1500 - 20 - 8
 	}
 	c.mtuDiscoverer = newMTUDiscoverer(
 		c.rttStats,
 		protocol.ByteCount(c.config.InitialPacketSize),
 		maxPacketSize,
 		c.qlogger,
+		c.scheduleSending,
+		limit,
 	)
 }
 

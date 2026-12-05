@@ -118,7 +118,7 @@ type CryptoSetup interface {
 	StartHandshake(context.Context) error
 	io.Closer
 	ChangeConnectionID(protocol.ConnectionID)
-	GetSessionTicket() ([]byte, error)
+	GetSessionTicket() ([][]byte, error)
 
 	HandleMessage([]byte, protocol.EncryptionLevel) error
 	NextEvent() Event

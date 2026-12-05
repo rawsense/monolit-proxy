@@ -94,6 +94,12 @@ type ConnectionIDGenerator interface {
 
 // Config contains all configuration data needed for a QUIC server or client.
 type Config struct {
+	// HandshakeStreams (monolit): односторонние потоки, которые сервер открывает в момент завершения рукопожатия,
+	// и первые байты каждого. Уходят одним пакетом с HANDSHAKE_DONE, билетами и идентификаторами — как у nginx,
+	// у которого HTTP/3 начинается только после рукопожатия. Потоки потом отдаёт Conn.HandshakeStreams
+	HandshakeStreams [][]byte
+	// HandshakePad (monolit): сколько байт PADDING добавить в этот пакет
+	HandshakePad int
 	// GetConfigForClient is called for incoming connections.
 	// If the error is not nil, the connection attempt is refused.
 	GetConfigForClient func(info *ClientInfo) (*Config, error)

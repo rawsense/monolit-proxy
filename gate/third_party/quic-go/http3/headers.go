@@ -1,6 +1,9 @@
 package http3
 
 import (
+	"context"
+	"time"
+
 	"bytes"
 	"errors"
 	"fmt"
@@ -363,7 +366,9 @@ func decodeTrailers(r io.Reader, hf *headersFrame, maxHeaderBytes int, decoder *
 	if _, err := io.ReadFull(r, b); err != nil {
 		return nil, err
 	}
-	decodeFn := decoder.Decode(b)
+	wait, stop := context.WithTimeout(context.Background(), time.Minute) // monolit: ссылки на таблицу ждут её записей
+	defer stop()
+	decodeFn := decoder.DecodeStream(wait, uint64(streamID), b, maxHeaderBytes)
 	var fields []qpack.HeaderField
 	if qlogger != nil {
 		fields = make([]qpack.HeaderField, 0, 16)

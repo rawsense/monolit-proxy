@@ -139,6 +139,14 @@ func (s *Stream) writeUnframed(b []byte) (int, error) {
 	return s.datagramStream.Write(b)
 }
 
+// writeLastUnframed (monolit): последний кусок вместе с концом потока, если поток это умеет
+func (s *Stream) writeLastUnframed(b []byte) (int, error) {
+	if l, ok := s.datagramStream.(interface{ WriteLast([]byte) (int, error) }); ok {
+		return l.WriteLast(b)
+	}
+	return s.datagramStream.Write(b)
+}
+
 func (s *Stream) StreamID() quic.StreamID {
 	return s.datagramStream.StreamID()
 }

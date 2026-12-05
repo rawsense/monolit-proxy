@@ -19,6 +19,7 @@ import (
 	"github.com/apernet/quic-go/http3/qlog"
 	"github.com/apernet/quic-go/qlogwriter"
 	"github.com/apernet/quic-go/quicvarint"
+	"github.com/quic-go/qpack"
 )
 
 // NextProtoH3 is the ALPN protocol negotiated during the TLS handshake, for QUIC v1 and v2.
@@ -141,6 +142,11 @@ type Server struct {
 	// the request body. If zero or negative, http.DefaultMaxHeaderBytes is
 	// used.
 	MaxHeaderBytes int
+
+	// QPACKTableCapacity и QPACKBlockedStreams (monolit): что объявлено клиенту в настройках, которые ушли через
+	// quic.Config.HandshakeStreams: размер таблицы заголовков и сколько запросов могут ждать её записей
+	QPACKTableCapacity  uint64
+	QPACKBlockedStreams int
 
 	// AdditionalSettings specifies additional HTTP/3 settings.
 	// It is invalid to specify any settings defined by RFC 9114 (HTTP/3) and RFC 9297 (HTTP Datagrams).
@@ -456,6 +462,26 @@ func (s *Server) newRawServerConn(conn *quic.Conn) (*RawServerConn, *quic.SendSt
 		s.Handler,
 		s.maxHeaderBytes(),
 	)
+
+	// monolit: как у nginx, HTTP/3 начинается после рукопожатия. Поток управления с настройками и поток декодера уже
+	// открыл QUIC (quic.Config.HandshakeStreams) — в одном пакете с HANDSHAKE_DONE. Настройки там объявляют таблицу
+	// заголовков, поэтому запросы разбирает декодер с таблицей
+	if len(conn.Config().HandshakeStreams) == 2 {
+		select {
+		case <-conn.HandshakeComplete():
+		case <-conn.Context().Done():
+			return nil, nil, nil, context.Cause(conn.Context())
+		}
+		hs := conn.HandshakeStreams()
+		if len(hs) != 2 {
+			conn.CloseWithError(quic.ApplicationErrorCode(ErrCodeStreamCreationError), "")
+			return nil, nil, nil, errors.New("opening the control stream failed")
+		}
+		dec := hs[1]
+		hconn.decoder = qpack.NewDynamicDecoder(s.QPACKTableCapacity, s.QPACKBlockedStreams, func(b []byte) { _, _ = dec.Write(b) })
+		hconn.rawConn.qpackDec = hconn.decoder
+		return hconn, hs[0], qlogger, nil
+	}
 
 	// open the control stream and send a SETTINGS frame, it's also used to send a GOAWAY frame later
 	// when the server is gracefully closed

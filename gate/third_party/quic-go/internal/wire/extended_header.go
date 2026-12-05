@@ -106,7 +106,9 @@ func (h *ExtendedHeader) Append(b []byte, v protocol.Version) ([]byte, error) {
 		b = quicvarint.Append(b, uint64(len(h.Token)))
 		b = append(b, h.Token...)
 	}
-	b = quicvarint.AppendWithLen(b, uint64(h.Length), 2)
+	// monolit: длина в длинном заголовке — самым коротким способом, как у nginx: у короткого пакета с одним
+	// подтверждением это один байт, а не два
+	b = quicvarint.Append(b, uint64(h.Length))
 	return appendPacketNumber(b, h.PacketNumber, h.PacketNumberLen)
 }
 

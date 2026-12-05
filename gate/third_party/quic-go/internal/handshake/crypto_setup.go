@@ -26,6 +26,8 @@ var QUICVersionContextKey = &quicVersionContextKey{}
 const clientSessionStateRevision = 5
 
 type cryptoSetup struct {
+	ticket2 []byte // monolit: второй билет возобновления, см. nginxTickets
+
 	tlsConf *tls.Config
 	conn    *tls.QUICConn
 
@@ -125,6 +127,9 @@ func NewCryptoSetupServer(
 	cs.allow0RTT = allow0RTT
 
 	tlsConf = setupConfigForServer(tlsConf, localAddr, remoteAddr)
+	if tlsConf.WrapSession == nil && !allow0RTT {
+		cs.nginxTickets(tlsConf)
+	}
 
 	cs.tlsConf = tlsConf
 	cs.conn = tls.QUICServer(&tls.QUICConfig{
@@ -378,7 +383,7 @@ func (h *cryptoSetup) getDataForSessionTicket() []byte {
 // GetSessionTicket generates a new session ticket.
 // Due to limitations in crypto/tls, it's only possible to generate a single session ticket per connection.
 // It is only valid for the server.
-func (h *cryptoSetup) GetSessionTicket() ([]byte, error) {
+func (h *cryptoSetup) GetSessionTicket() ([][]byte, error) {
 	if err := h.conn.SendSessionTicket(tls.QUICSessionTicketOptions{
 		EarlyData: h.allow0RTT,
 		Extra:     [][]byte{addSessionStateExtraPrefix(h.getDataForSessionTicket())},
@@ -411,7 +416,76 @@ func (h *cryptoSetup) GetSessionTicket() ([]byte, error) {
 			h.logger.Errorf("unexpected event: %v", ev.Kind)
 		}
 	}
-	return ticket, nil
+	if ticket == nil {
+		return nil, nil
+	}
+	return h.nginxTicketMessages(ticket), nil
+}
+
+// monolit. nginx с OpenSSL выдаёт после рукопожатия два билета возобновления, сообщение каждого — 249 байт: сам билет
+// 224 байта и номер билета 8 байт. Go выдаёт один, короче и без номера. Размер первого пакета сервера после
+// рукопожатия и длина билета в следующем рукопожатии клиента (её видно в открытую) от этого другие. Поэтому билет
+// добиваем до 224 байт, сообщение — до 249 расширением, которое клиенты пропускают, и шлём второе такое же сообщение
+// с тем же ключом сессии, зашифрованным заново.
+const (
+	nginxTicketLen    = 224
+	nginxTicketMsgLen = 249
+)
+
+func (h *cryptoSetup) nginxTickets(conf *tls.Config) {
+	conf.WrapSession = func(cs tls.ConnectionState, ss *tls.SessionState) ([]byte, error) {
+		t, err := conf.EncryptTicket(cs, ss)
+		if err != nil {
+			return nil, err
+		}
+		if n := nginxTicketLen - len(t) - 3; n >= 0 { // запись в Extra — это её длина (3 байта) и сами байты
+			ss.Extra = append(ss.Extra, make([]byte, n))
+			if t, err = conf.EncryptTicket(cs, ss); err != nil {
+				return nil, err
+			}
+		}
+		h.ticket2, _ = conf.EncryptTicket(cs, ss)
+		return t, nil
+	}
+	conf.UnwrapSession = func(identity []byte, cs tls.ConnectionState) (*tls.SessionState, error) {
+		return conf.DecryptTicket(identity, cs)
+	}
+}
+
+// nginxTicketMessages разбирает сообщение NewSessionTicket от Go и возвращает два сообщения размером как у nginx
+func (h *cryptoSetup) nginxTicketMessages(msg []byte) [][]byte {
+	// тип (1), длина (3), срок (4), добавка к возрасту (4), номер (1+n), билет (2+n), расширения (2+n)
+	if len(msg) < 13 || msg[0] != 4 {
+		return [][]byte{msg}
+	}
+	p := 12 + 1 + int(msg[12])
+	if len(msg) < p+2 {
+		return [][]byte{msg}
+	}
+	tl := int(msg[p])<<8 | int(msg[p+1])
+	ext := p + 2 + tl
+	if len(msg) < ext+2 || len(msg) != ext+2+(int(msg[ext])<<8|int(msg[ext+1])) {
+		return [][]byte{msg}
+	}
+	build := func(ticket []byte) []byte {
+		m := append([]byte{}, msg[:p+2]...)
+		m = append(m, ticket...)
+		exts := append([]byte{}, msg[ext+2:]...)
+		if n := nginxTicketMsgLen - (len(m) + 2 + len(exts)); n >= 4 {
+			exts = append(exts, 0x3a, 0x3a, byte((n-4)>>8), byte(n-4)) // расширение из запаса GREASE: неизвестные клиент пропускает
+			exts = append(exts, make([]byte, n-4)...)
+		}
+		m = append(m, byte(len(exts)>>8), byte(len(exts)))
+		m = append(m, exts...)
+		l := len(m) - 4
+		m[1], m[2], m[3] = byte(l>>16), byte(l>>8), byte(l)
+		return m
+	}
+	out := [][]byte{build(msg[p+2 : ext])}
+	if len(h.ticket2) == tl {
+		out = append(out, build(h.ticket2))
+	}
+	return out
 }
 
 // handleSessionTicket is called for the server when receiving the client's session ticket.

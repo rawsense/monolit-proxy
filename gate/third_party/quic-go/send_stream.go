@@ -40,6 +40,7 @@ type SendStream struct {
 
 	supportsResetStreamAt bool
 	finishedWriting       bool // set once Close() is called
+	finAfterWrite         bool // monolit: идёт WriteLast
 	finSent               bool // set when a STREAM_FRAME with FIN bit has been sent
 	// Set when the application knows about the cancellation.
 	// This can happen because the application called CancelWrite,
@@ -104,6 +105,26 @@ func (s *SendStream) Write(p []byte) (int, error) {
 	return n, err
 }
 
+// WriteLast (monolit): пишет последний кусок потока. Признак конца уходит в том же пакете, что и данные, как у nginx,
+// а не отдельным пустым пакетом следом
+func (s *SendStream) WriteLast(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, s.Close()
+	}
+	s.writeOnce <- struct{}{}
+	defer func() { <-s.writeOnce }()
+
+	s.mutex.Lock()
+	s.finAfterWrite = true
+	s.mutex.Unlock()
+	isNewlyCompleted, n, err := s.write(p)
+	if isNewlyCompleted {
+		s.sender.onStreamCompleted(s.streamID)
+	}
+	s.ctxCancel(nil)
+	return n, err
+}
+
 func (s *SendStream) write(p []byte) (bool /* is newly completed */, int, error) {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
@@ -126,6 +147,9 @@ func (s *SendStream) write(p []byte) (bool /* is newly completed */, int, error)
 	}
 
 	s.dataForWriting = p
+	if s.finAfterWrite {
+		s.finishedWriting = true
+	}
 
 	var (
 		deadlineTimer  *time.Timer

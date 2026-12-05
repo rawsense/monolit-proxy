@@ -218,7 +218,8 @@ func (h *appDataReceivedPacketTracker) GetAckFrame(now monotime.Time, onlyIfQueu
 	if ack == nil {
 		return nil
 	}
-	ack.DelayTime = max(0, now.Sub(h.largestObservedRcvdTime))
+	// monolit: у nginx задержка в подтверждении считается в целых миллисекундах (ngx_quic_send_ack)
+	ack.DelayTime = max(0, now.Sub(h.largestObservedRcvdTime)).Truncate(time.Millisecond)
 	h.ackQueued = false
 	h.ackAlarm = 0
 	h.ackElicitingPacketsReceivedSinceLastAck = 0

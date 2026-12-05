@@ -87,6 +87,17 @@ func (s *stateTrackingStream) Close() error {
 	return s.Stream.Close()
 }
 
+// WriteLast (monolit): последний кусок ответа вместе с концом потока
+func (s *stateTrackingStream) WriteLast(b []byte) (int, error) {
+	n, err := s.Stream.WriteLast(b)
+	if err != nil && !errors.Is(err, os.ErrDeadlineExceeded) {
+		s.closeSend(err)
+	} else {
+		s.closeSend(errors.New("write on closed stream"))
+	}
+	return n, err
+}
+
 func (s *stateTrackingStream) CancelWrite(e quic.StreamErrorCode) {
 	s.closeSend(&quic.StreamError{StreamID: s.StreamID(), ErrorCode: e})
 	s.Stream.CancelWrite(e)

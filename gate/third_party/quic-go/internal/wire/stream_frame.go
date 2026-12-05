@@ -95,7 +95,7 @@ func (f *StreamFrame) Append(b []byte, _ protocol.Version) ([]byte, error) {
 	if f.Fin {
 		typ ^= 0b1
 	}
-	hasOffset := f.Offset != 0
+	hasOffset := true // monolit: nginx пишет смещение и длину в каждом кадре потока (ngx_quic_streams.c), даже нулевое
 	if f.DataLenPresent {
 		typ ^= 0b10
 	}
@@ -117,9 +117,7 @@ func (f *StreamFrame) Append(b []byte, _ protocol.Version) ([]byte, error) {
 // Length returns the total length of the STREAM frame
 func (f *StreamFrame) Length(protocol.Version) protocol.ByteCount {
 	length := 1 + quicvarint.Len(uint64(f.StreamID))
-	if f.Offset != 0 {
-		length += quicvarint.Len(uint64(f.Offset))
-	}
+	length += quicvarint.Len(uint64(f.Offset))
 	if f.DataLenPresent {
 		length += quicvarint.Len(uint64(f.DataLen()))
 	}
@@ -135,9 +133,7 @@ func (f *StreamFrame) DataLen() protocol.ByteCount {
 // If 0 is returned, writing will fail (a STREAM frame must contain at least 1 byte of data).
 func (f *StreamFrame) MaxDataLen(maxSize protocol.ByteCount, _ protocol.Version) protocol.ByteCount {
 	headerLen := 1 + protocol.ByteCount(quicvarint.Len(uint64(f.StreamID)))
-	if f.Offset != 0 {
-		headerLen += protocol.ByteCount(quicvarint.Len(uint64(f.Offset)))
-	}
+	headerLen += protocol.ByteCount(quicvarint.Len(uint64(f.Offset)))
 	if f.DataLenPresent {
 		// Pretend that the data size will be 1 byte.
 		// If it turns out that varint encoding the length will consume 2 bytes, we need to adjust the data length afterward

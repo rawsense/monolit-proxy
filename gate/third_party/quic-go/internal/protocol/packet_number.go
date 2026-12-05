@@ -47,6 +47,9 @@ func PacketNumberLengthForHeader(pn, largestAcked PacketNumber) PacketNumberLen 
 	} else {
 		numUnacked = pn - largestAcked
 	}
+	if numUnacked < 1<<(8-1) { // monolit: nginx пишет номер одним байтом, пока это возможно (ngx_quic_set_packet_number)
+		return PacketNumberLen1
+	}
 	if numUnacked < 1<<(16-1) {
 		return PacketNumberLen2
 	}

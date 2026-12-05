@@ -221,7 +221,9 @@ func (h *connIDManager) SentPacket() {
 }
 
 func (h *connIDManager) shouldUpdateConnID() bool {
-	if !h.handshakeComplete {
+	// monolit: nginx по своей воле на другой идентификатор клиента не переходит: ни сразу после рукопожатия, ни по
+	// счётчику пакетов. Смена видна в каждом пакете
+	if !h.handshakeComplete || true {
 		return false
 	}
 	// initiate the first change as early as possible (after handshake completion)

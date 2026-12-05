@@ -489,7 +489,7 @@ func (p *TransportParameters) marshalNginx(b []byte) []byte {
 	b = p.marshalVarintParam(b, maxIdleTimeoutParameterID, uint64(p.MaxIdleTimeout/time.Millisecond))
 	b = p.marshalVarintParam(b, maxUDPPayloadSizeParameterID, 65527)
 	b = p.marshalVarintParam(b, activeConnectionIDLimitParameterID, 2)
-	b = p.marshalVarintParam(b, maxAckDelayParameterID, uint64(p.MaxAckDelay/time.Millisecond))
+	b = p.marshalVarintParam(b, maxAckDelayParameterID, 25)
 	b = p.marshalVarintParam(b, ackDelayExponentParameterID, uint64(p.AckDelayExponent))
 	b = quicvarint.Append(b, uint64(originalDestinationConnectionIDParameterID))
 	b = quicvarint.Append(b, uint64(p.OriginalDestinationConnectionID.Len()))

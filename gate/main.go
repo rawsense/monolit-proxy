@@ -30,7 +30,7 @@ import (
 
 	"github.com/apernet/quic-go"
 	"github.com/apernet/quic-go/http3"
-	"github.com/xtls/xray-core/transport/internet/hysteria/congestion"
+	"github.com/xtls/xray-core/transport/internet/hysteria/congestion/bbr"
 	"golang.org/x/net/http2"
 )
 
@@ -130,19 +130,123 @@ func (l *limiter) done(ip string) {
 	}
 }
 
+const initialPacket = 1200 // размер пакета, пока не найден настоящий: как NGX_QUIC_MIN_INITIAL_SIZE
+
 type connKey struct{}
 
-// Ответ на HEAD: заголовки уходят сразу. Иначе сервер HTTP/3, не дождавшись тела, сам дописывает «content-length: 0»,
-// которого в ответе веб-сервера нет
-type headOnly struct{ http.ResponseWriter }
-
-func (h headOnly) WriteHeader(code int) {
-	h.ResponseWriter.WriteHeader(code)
-	if f, ok := h.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
+// Страница без объявленной длины (сжатая на лету): чтобы конец потока ушёл в одном пакете с последним куском, как у
+// nginx, надо знать, что кусок последний. aheadBody заглядывает на один кусок вперёд и ставит отметку, lastWriter по
+// ней пишет кусок вместе с концом потока. Ждёт следующего куска не дольше 3 мс: живой поток событий не задерживается
+type aheadBody struct {
+	src  io.ReadCloser
+	ch   chan padChunk
+	done chan struct{}
+	once sync.Once
+	next *padChunk
+	cur  []byte
+	end  bool // после cur данных нет
+	last *bool
 }
-func (h headOnly) Unwrap() http.ResponseWriter { return h.ResponseWriter }
+
+func newAheadBody(src io.ReadCloser, last *bool) *aheadBody {
+	a := &aheadBody{src: src, ch: make(chan padChunk), done: make(chan struct{}), last: last}
+	go func() {
+		for {
+			b := make([]byte, 32<<10)
+			n, err := a.src.Read(b)
+			if n == 0 && err == nil {
+				continue
+			}
+			select {
+			case a.ch <- padChunk{b[:n], err}:
+			case <-a.done:
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return a
+}
+
+func (a *aheadBody) Read(p []byte) (int, error) {
+	if len(a.cur) == 0 {
+		var c padChunk
+		if a.next != nil {
+			c, a.next = *a.next, nil
+		} else {
+			c = <-a.ch
+		}
+		if len(c.b) == 0 {
+			return 0, c.err
+		}
+		a.cur = c.b
+		switch {
+		case c.err == io.EOF:
+			a.end, a.next = true, &padChunk{nil, io.EOF}
+		case c.err != nil:
+			a.next = &padChunk{nil, c.err}
+		default:
+			t := time.NewTimer(3 * time.Millisecond)
+			select {
+			case n := <-a.ch:
+				a.next = &n
+				a.end = len(n.b) == 0 && n.err == io.EOF
+			case <-t.C:
+			}
+			t.Stop()
+		}
+	}
+	n := copy(p, a.cur)
+	a.cur = a.cur[n:]
+	*a.last = a.end && len(a.cur) == 0 // читает и пишет один и тот же обработчик запроса, по очереди
+	return n, nil
+}
+
+func (a *aheadBody) Close() error {
+	a.once.Do(func() { close(a.done) })
+	return a.src.Close()
+}
+
+type lastWriter struct {
+	http.ResponseWriter
+	last  bool // следующий кусок — последний
+	wrote bool
+}
+
+func (w *lastWriter) Write(p []byte) (int, error) {
+	w.wrote = true
+	if l, ok := w.ResponseWriter.(interface{ WriteLast([]byte) (int, error) }); ok && w.last {
+		return l.WriteLast(p)
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+// Заголовки без тела отдельным пакетом не уходят: ответ без объявленной длины прокси сбрасывает сразу после
+// заголовков, а nginx придерживает их до первого куска тела
+func (w *lastWriter) FlushError() error {
+	if !w.wrote {
+		return nil
+	}
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+func (w *lastWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// pageWriter готовит ответ страницы: конец потока — в одном пакете с последним куском
+func pageWriter(w http.ResponseWriter, r *http.Request, p *httputil.ReverseProxy) http.ResponseWriter {
+	if r.Method == http.MethodHead {
+		return w
+	}
+	lw := &lastWriter{ResponseWriter: w}
+	p.ModifyResponse = func(resp *http.Response) error {
+		if resp.ContentLength < 0 && resp.Body != nil && resp.Body != http.NoBody {
+			resp.Body = newAheadBody(resp.Body, &lw.last)
+		}
+		return nil
+	}
+	return lw
+}
 
 // Связь с входом XHTTP — своя на каждое соединение человека: в её начале идёт строка PROXY с его адресом,
 // поэтому делить одну связь на разных людей нельзя (счёт устройств в админке идёт по адресу)
@@ -298,7 +402,8 @@ func main() {
 				return
 			}
 			if cfg.PageSock == "" || u == nil {
-				toPage.ServeHTTP(w, r)
+				p := *toPage // своя копия на запрос: у неё свой ModifyResponse
+				p.ServeHTTP(pageWriter(w, r, &p), r)
 				return
 			}
 			remote, _ := net.ResolveUDPAddr("udp", r.RemoteAddr)
@@ -318,10 +423,7 @@ func main() {
 				ErrorHandler: func(http.ResponseWriter, *http.Request, error) { panic(http.ErrAbortHandler) },
 				ErrorLog:     quiet,
 			}
-			if r.Method == http.MethodHead {
-				w = headOnly{w}
-			}
-			site.ServeHTTP(w, r)
+			site.ServeHTTP(pageWriter(w, r, site), r)
 			return
 		}
 		if u == nil {
@@ -405,12 +507,20 @@ func main() {
 		InitialStreamReceiveWindow:     65536,
 		InitialConnectionReceiveWindow: 131 * 65536,
 		MaxIdleTimeout:                 65 * time.Second,
+		// Пакеты по 1200 байт, пока не найден настоящий размер, — как nginx. Сразу после рукопожатия nginx одним
+		// пакетом открывает поток управления HTTP/3 с настройками (таблица заголовков 4096 байт, 128 ждущих запросов)
+		// и поток декодера. Ещё 4 байта: nginx шлёт тип потока и настройки двумя кадрами, у нас это один кадр
+		InitialPacketSize: initialPacket,
+		HandshakeStreams:  [][]byte{{0x00, 0x04, 0x06, 0x01, 0x50, 0x00, 0x07, 0x40, 0x80}, {0x03}},
+		HandshakePad:      4,
 	})
 	if err != nil {
 		log.Fatalf("QUIC: %v", err)
 	}
 	srv := &http3.Server{
-		Handler: handler,
+		Handler:             handler,
+		QPACKTableCapacity:  4096,
+		QPACKBlockedStreams: 128,
 		ConnContext: func(ctx context.Context, c *quic.Conn) context.Context {
 			u := &upstream{sni: c.ConnectionState().TLS.ServerName}
 			go func() { // человек ушёл — связи с Xray и веб-сервером закрыть
@@ -449,7 +559,8 @@ func main() {
 			_ = conn.CloseWithError(0x107, "") // H3_EXCESSIVE_LOAD
 			continue
 		}
-		congestion.UseBBR(conn) // как у входов Xray: на мобильной сети без него скорость падает
+		// BBR, как у входов Xray: на мобильной сети без него скорость падает. Начальный размер пакета — тот же, что у соединения
+		conn.SetCongestionControl(bbr.NewBbrSender(bbr.DefaultClock{}, initialPacket))
 		go func() {
 			defer lim.done(ip)
 			_ = srv.ServeQUICConn(conn)

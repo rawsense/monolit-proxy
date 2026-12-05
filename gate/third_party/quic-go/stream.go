@@ -129,6 +129,11 @@ func (s *Stream) Peek(b []byte) (int, error) {
 // Write writes data to the stream.
 // Write can be made to time out using [Stream.SetWriteDeadline] or [Stream.SetDeadline].
 // If the stream was canceled, the error is a [StreamError].
+// WriteLast (monolit): см. SendStream.WriteLast
+func (s *Stream) WriteLast(p []byte) (int, error) {
+	return s.sendStr.WriteLast(p)
+}
+
 func (s *Stream) Write(p []byte) (int, error) {
 	return s.sendStr.Write(p)
 }
