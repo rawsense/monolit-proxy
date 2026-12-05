@@ -14,6 +14,8 @@ import (
 	"encoding/binary"
 	"io"
 	mrand "math/rand/v2"
+	"sync"
+	"time"
 )
 
 const (
@@ -21,6 +23,8 @@ const (
 	padMaxData = 16000 // данных в одной рамке
 	padShort   = 900   // кусок короче добивается до 900–1400 байт, остальные получают до 256 байт
 	padEnd     = 0xFFFF
+
+	padDecoyFor = 1500 * time.Millisecond // ложные рамки идут только в начале потока
 )
 
 func padLen(data int) int {
@@ -30,21 +34,68 @@ func padLen(data int) int {
 	return mrand.IntN(256)
 }
 
-// padWriter: читает тело и отдаёт его рамками
+// padWriter: читает тело и отдаёт его рамками. Пока идут рамки, в случайные моменты вставляет ложные — без данных,
+// с одной добавкой. Набивка прячет размеры, но не порядок: «коротко туда, длинно обратно, коротко туда» остаётся
+// рисунком рукопожатия сайта внутри туннеля. Ложные рамки в обе стороны этот порядок ломают. Читатель рамку без
+// данных пропускает, поэтому прежние ворота и клиенты такие рамки понимают
 type padWriter struct {
-	src  io.Reader
-	n    int    // рамок отдано
-	raw  bool   // рамки кончились, дальше как есть
-	rest []byte // недоотданный хвост рамки
+	src    io.Reader
+	n      int    // рамок с данными отдано
+	raw    bool   // рамки кончились, дальше как есть
+	rest   []byte // недоотданный хвост рамки
+	err    error  // ошибка чтения тела, пришедшая вместе с данными: вернётся следующим вызовом
+	ch     chan padChunk
+	done   chan struct{}
+	once   sync.Once
+	decoys int       // сколько ложных рамок ещё можно вставить
+	next   time.Time // когда следующая
+	until  time.Time // позже ложных рамок нет: рукопожатие сайта давно прошло
 }
 
-func newPadWriter(src io.Reader) *padWriter { return &padWriter{src: src} }
+type padChunk struct {
+	b   []byte
+	err error
+}
+
+func newPadWriter(src io.Reader) *padWriter {
+	now := time.Now()
+	w := &padWriter{src: src, ch: make(chan padChunk), done: make(chan struct{}), decoys: 2 + mrand.IntN(3), until: now.Add(padDecoyFor)}
+	w.next = now.Add(padDecoyGap())
+	go w.pump()
+	return w
+}
+
+func padDecoyGap() time.Duration { return time.Duration(20+mrand.IntN(380)) * time.Millisecond }
+
+// pump читает тело, пока идут рамки: так Read ждёт сразу и данных, и срока ложной рамки. Отдав последний кусок
+// для рамки, выходит — дальше тело читает сам Read, без посредника
+func (w *padWriter) pump() {
+	for sent := 0; sent < padFrames; {
+		b := make([]byte, padMaxData)
+		n, err := w.src.Read(b)
+		if n == 0 && err == nil {
+			continue
+		}
+		select {
+		case w.ch <- padChunk{b[:n], err}:
+		case <-w.done:
+			return
+		}
+		if err != nil {
+			return
+		}
+		sent++
+	}
+}
 
 func (w *padWriter) Read(p []byte) (int, error) {
 	if len(w.rest) > 0 {
 		n := copy(p, w.rest)
 		w.rest = w.rest[n:]
 		return n, nil
+	}
+	if w.err != nil {
+		return 0, w.err
 	}
 	if w.raw {
 		return w.src.Read(p)
@@ -54,25 +105,47 @@ func (w *padWriter) Read(p []byte) (int, error) {
 		w.rest = []byte{0, 0, 0xFF, 0xFF}
 		return w.Read(p)
 	}
-	data := make([]byte, padMaxData)
-	n, err := w.src.Read(data)
-	if n == 0 {
-		return 0, err
+	var timer <-chan time.Time
+	if w.decoys > 0 {
+		if now := time.Now(); now.Before(w.until) {
+			t := time.NewTimer(max(w.next.Sub(now), 0))
+			defer t.Stop()
+			timer = t.C
+		} else {
+			w.decoys = 0
+		}
 	}
-	pad := padLen(n)
-	frame := make([]byte, 4+n+pad)
-	binary.BigEndian.PutUint16(frame, uint16(n))
-	binary.BigEndian.PutUint16(frame[2:], uint16(pad))
-	copy(frame[4:], data[:n])
-	rand.Read(frame[4+n:])
-	w.n++
+	var frame []byte
+	select {
+	case c := <-w.ch:
+		if len(c.b) == 0 {
+			w.err = c.err
+			return 0, c.err
+		}
+		pad := padLen(len(c.b))
+		frame = make([]byte, 4+len(c.b)+pad)
+		binary.BigEndian.PutUint16(frame, uint16(len(c.b)))
+		binary.BigEndian.PutUint16(frame[2:], uint16(pad))
+		copy(frame[4:], c.b)
+		rand.Read(frame[4+len(c.b):])
+		w.n++
+		w.err = c.err
+	case <-timer: // ложная рамка
+		w.decoys--
+		w.next = time.Now().Add(padDecoyGap())
+		pad := 40 + mrand.IntN(1100)
+		frame = make([]byte, 4+pad)
+		binary.BigEndian.PutUint16(frame[2:], uint16(pad))
+		rand.Read(frame[4:])
+	}
 	w.rest = frame
 	m := copy(p, w.rest)
 	w.rest = w.rest[m:]
-	return m, nil // ошибку чтения (конец тела) вернёт следующий вызов
+	return m, nil
 }
 
 func (w *padWriter) Close() error {
+	w.once.Do(func() { close(w.done) })
 	if c, ok := w.src.(io.Closer); ok {
 		return c.Close()
 	}

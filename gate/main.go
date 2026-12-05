@@ -11,6 +11,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -391,7 +392,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("порт: %v", err)
 	}
-	ln, err := quic.ListenEarly(udp, &tls.Config{GetCertificate: pick, NextProtos: []string{"h3"}, MinVersion: tls.VersionTLS13}, &quic.Config{
+	// Идентификатор соединения сервера виден в каждом пакете: у quic-go он 4 байта, у nginx — 20. Ключ сброса нужен,
+	// чтобы сервер, как nginx, объявлял в рукопожатии метку сброса соединения
+	var resetKey quic.StatelessResetKey
+	rand.Read(resetKey[:])
+	ln, err := (&quic.Transport{Conn: udp, ConnectionIDLength: 20, StatelessResetKey: &resetKey}).ListenEarly(&tls.Config{GetCertificate: pick, NextProtos: []string{"h3"}, MinVersion: tls.VersionTLS13}, &quic.Config{
 		// что сервер объявляет о себе в рукопожатии — как у nginx с настройками по умолчанию (ngx_event_quic_transport.c,
 		// ngx_http_v3_module.c): 128 потоков запросов, 3 служебных, окно потока 64 КБ, окно соединения — 131 поток по 64 КБ,
 		// срок молчания равен keepalive_timeout. Окна дальше растут сами, на скорость это не влияет

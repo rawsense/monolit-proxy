@@ -15,3 +15,6 @@ require (
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 )
+
+// своя копия: ворота объявляют о себе в рукопожатии QUIC то же, что nginx (internal/wire/transport_parameters.go)
+replace github.com/apernet/quic-go => ./third_party/quic-go
