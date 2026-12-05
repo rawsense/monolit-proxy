@@ -10,10 +10,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/apernet/quic-go"
 	"github.com/apernet/quic-go/http3/qlog"
 	"github.com/quic-go/qpack"
 
 	"golang.org/x/net/http/httpguts"
+	"golang.org/x/net/http2/hpack"
 )
 
 // The HTTPStreamer allows taking over a HTTP/3 stream. The interface is implemented by the http.ResponseWriter.
@@ -44,8 +46,9 @@ type responseWriter struct {
 	isHead         bool
 	trailerWritten bool // set once the response trailers has been serialized to the stream
 
-	hijacked bool // set on HTTPStream is called
-	finished bool // monolit: конец потока уже ушёл вместе с последним куском
+	hijacked   bool // set on HTTPStream is called
+	finished   bool // monolit: конец потока уже ушёл вместе с последним куском
+	dataFramed bool // monolit: заголовок кадра данных на всё тело уже ушёл
 
 	logger *slog.Logger
 }
@@ -200,6 +203,11 @@ func (w *responseWriter) finish() {
 	if !w.headerComplete {
 		w.WriteHeader(http.StatusOK)
 	}
+	if w.dataFramed && w.numWritten < w.contentLen { // тело оборвалось раньше объявленной длины: кадр не закрыть, поток рвём
+		w.finished = true
+		w.str.datagramStream.CancelWrite(quic.StreamErrorCode(ErrCodeInternalError))
+		return
+	}
 	if _, err := w.doWrite(nil, !w.hasTrailers()); err != nil && w.logger != nil {
 		w.logger.Debug("could not flush to stream", "error", err)
 	}
@@ -227,7 +235,17 @@ func (w *responseWriter) doWrite(p []byte, last bool) (int, error) {
 	}
 
 	l := uint64(len(w.smallResponseBuf) + len(p))
-	if l > 0 {
+	// monolit: у тела известной длины nginx пишет один заголовок кадра данных на всё тело (ngx_http_v3_filter_module.c),
+	// а не по заголовку на каждый кусок
+	if l > 0 && w.contentLen > 0 {
+		if !w.dataFramed {
+			w.dataFramed = true
+			out = (&dataFrame{Length: uint64(w.contentLen)}).Append(out)
+		}
+		out = append(out, w.smallResponseBuf...)
+		out = append(out, p...)
+		w.smallResponseBuf = nil
+	} else if l > 0 {
 		df := &dataFrame{Length: l}
 		w.buf = w.buf[:0]
 		w.buf = df.Append(w.buf)
@@ -275,7 +293,7 @@ func (w *responseWriter) writeHeader(status int) error {
 func (w *responseWriter) headerBytes(status int) ([]byte, error) {
 	var headerFields []qlog.HeaderField // only used for qlog
 	var headers bytes.Buffer
-	enc := qpack.NewEncoder(&headers)
+	enc := &nginxEncoder{w: &headers}
 	if err := enc.WriteField(qpack.HeaderField{Name: ":status", Value: strconv.Itoa(status)}); err != nil {
 		return nil, err
 	}
@@ -324,6 +342,66 @@ func (w *responseWriter) headerBytes(status int) ([]byte, error) {
 	}
 
 	return buf, nil
+}
+
+// nginxEncoder (monolit): заголовки ответа кодирует так же, как nginx (ngx_http_v3_filter_module.c,
+// ngx_http_v3_encode.c), чтобы длина совпадала до байта. Статус 200 — ссылкой на таблицу; server, date, content-type,
+// content-length, last-modified и location — имя ссылкой, значение словами; «vary: Accept-Encoding» — ссылкой;
+// остальные, включая etag, — имя и значение словами. Строка сжимается по Хаффману, только если так короче;
+// длина тела — всегда цифрами как есть
+type nginxEncoder struct {
+	w      *bytes.Buffer
+	prefix bool
+}
+
+var nginxNameRef = map[string]uint64{"server": 92, "date": 6, "content-type": 53, "content-length": 4, "last-modified": 10, "location": 12}
+
+func nginxPrefixInt(b []byte, first byte, n uint8, v uint64) []byte {
+	k := uint64(1)<<n - 1
+	if v < k {
+		return append(b, first|byte(v))
+	}
+	b = append(b, first|byte(k))
+	for v -= k; v >= 128; v >>= 7 {
+		b = append(b, byte(0x80|(v&0x7f)))
+	}
+	return append(b, byte(v))
+}
+
+func nginxString(b []byte, first, huffman byte, n uint8, s string) []byte {
+	if hl := hpack.HuffmanEncodeLength(s); hl < uint64(len(s)) {
+		b = nginxPrefixInt(b, first|huffman, n, hl)
+		return hpack.AppendHuffmanString(b, s)
+	}
+	b = nginxPrefixInt(b, first, n, uint64(len(s)))
+	return append(b, s...)
+}
+
+func (e *nginxEncoder) WriteField(f qpack.HeaderField) error {
+	var b []byte
+	if !e.prefix {
+		e.prefix = true
+		b = append(b, 0, 0)
+	}
+	idx, ref := nginxNameRef[f.Name]
+	switch {
+	case f.Name == ":status" && f.Value == "200":
+		b = nginxPrefixInt(b, 0xc0, 6, 25)
+	case f.Name == ":status":
+		b = nginxString(nginxPrefixInt(b, 0x50, 4, 25), 0, 0x80, 7, f.Value)
+	case f.Name == "content-length" && f.Value == "0":
+		b = nginxPrefixInt(b, 0xc0, 6, 4)
+	case f.Name == "content-length": // единственное значение, которое nginx пишет цифрами как есть, без Хаффмана
+		b = append(nginxPrefixInt(nginxPrefixInt(b, 0x50, 4, 4), 0, 7, uint64(len(f.Value))), f.Value...)
+	case f.Name == "vary" && f.Value == "Accept-Encoding":
+		b = nginxPrefixInt(b, 0xc0, 6, 59)
+	case ref:
+		b = nginxString(nginxPrefixInt(b, 0x50, 4, idx), 0, 0x80, 7, f.Value)
+	default:
+		b = nginxString(nginxString(b, 0x20, 0x08, 3, f.Name), 0, 0x80, 7, f.Value)
+	}
+	_, err := e.w.Write(b)
+	return err
 }
 
 func (w *responseWriter) FlushError() error {

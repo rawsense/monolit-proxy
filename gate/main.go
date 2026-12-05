@@ -29,7 +29,9 @@ import (
 	"time"
 
 	"github.com/apernet/quic-go"
+	"github.com/apernet/quic-go/congestion"
 	"github.com/apernet/quic-go/http3"
+	"github.com/apernet/quic-go/monotime"
 	"github.com/xtls/xray-core/transport/internet/hysteria/congestion/bbr"
 	"golang.org/x/net/http2"
 )
@@ -131,6 +133,43 @@ func (l *limiter) done(ip string) {
 }
 
 const initialPacket = 1200 // размер пакета, пока не найден настоящий: как NGX_QUIC_MIN_INITIAL_SIZE
+
+// nginxStart: начало передачи как у nginx. Сколько пакетов сервер шлёт на первый запрос, не дожидаясь подтверждений,
+// видно со стороны на любом ответе больше десятка килобайт. У nginx это 12000 байт (ngx_event_quic.c), дальше окно
+// растёт на каждый подтверждённый байт; у BBR здесь — 32 пакета сразу. Пока окно nginx меньше окна BBR, действует оно,
+// потом разгоном управляет один BBR
+type nginxStart struct {
+	congestion.CongestionControlEx
+	acked congestion.ByteCount
+	done  bool
+}
+
+func (s *nginxStart) window() congestion.ByteCount { return 10*initialPacket + s.acked }
+
+func (s *nginxStart) CanSend(inFlight congestion.ByteCount) bool {
+	if !s.done {
+		if s.window() >= s.CongestionControlEx.GetCongestionWindow() {
+			s.done = true
+		} else if inFlight >= s.window() {
+			return false
+		}
+	}
+	return s.CongestionControlEx.CanSend(inFlight)
+}
+
+func (s *nginxStart) GetCongestionWindow() congestion.ByteCount {
+	if w := s.window(); !s.done && w < s.CongestionControlEx.GetCongestionWindow() {
+		return w
+	}
+	return s.CongestionControlEx.GetCongestionWindow()
+}
+
+func (s *nginxStart) OnPacketAcked(n congestion.PacketNumber, acked, prior congestion.ByteCount, at monotime.Time) {
+	if !s.done {
+		s.acked += acked
+	}
+	s.CongestionControlEx.OnPacketAcked(n, acked, prior, at)
+}
 
 type connKey struct{}
 
@@ -560,7 +599,7 @@ func main() {
 			continue
 		}
 		// BBR, как у входов Xray: на мобильной сети без него скорость падает. Начальный размер пакета — тот же, что у соединения
-		conn.SetCongestionControl(bbr.NewBbrSender(bbr.DefaultClock{}, initialPacket))
+		conn.SetCongestionControl(&nginxStart{CongestionControlEx: bbr.NewBbrSender(bbr.DefaultClock{}, initialPacket)})
 		go func() {
 			defer lim.done(ip)
 			_ = srv.ServeQUICConn(conn)

@@ -2,6 +2,7 @@ package handshake
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -26,7 +27,8 @@ var QUICVersionContextKey = &quicVersionContextKey{}
 const clientSessionStateRevision = 5
 
 type cryptoSetup struct {
-	ticket2 []byte // monolit: второй билет возобновления, см. nginxTickets
+	ticket2 []byte  // monolit: второй билет возобновления, см. nginxTickets
+	ageAdd  [8]byte // monolit: добавки к возрасту для двух билетов
 
 	tlsConf *tls.Config
 	conn    *tls.QUICConn
@@ -422,30 +424,48 @@ func (h *cryptoSetup) GetSessionTicket() ([][]byte, error) {
 	return h.nginxTicketMessages(ticket), nil
 }
 
-// monolit. nginx с OpenSSL выдаёт после рукопожатия два билета возобновления, сообщение каждого — 249 байт: сам билет
-// 224 байта и номер билета 8 байт. Go выдаёт один, короче и без номера. Размер первого пакета сервера после
-// рукопожатия и длина билета в следующем рукопожатии клиента (её видно в открытую) от этого другие. Поэтому билет
-// добиваем до 224 байт, сообщение — до 249 расширением, которое клиенты пропускают, и шлём второе такое же сообщение
-// с тем же ключом сессии, зашифрованным заново.
-const (
-	nginxTicketLen    = 224
-	nginxTicketMsgLen = 249
-)
+// monolit. nginx с OpenSSL выдаёт после рукопожатия два билета возобновления, Go — один, короче и без номера. Размер
+// первого пакета сервера после рукопожатия и длина билета в следующем рукопожатии клиента (её видно в открытую) от
+// этого другие. Поэтому билет добиваем до длины, какая вышла бы у nginx, сообщение — расширением, которое клиенты
+// пропускают, и шлём второе сообщение с тем же ключом сессии, зашифрованным заново.
+//
+// Длина у nginx (замеры 05.12.2026: 2ip.ru, kernel.org, mariadb.org, hackaday.com, archlinux.org, wordpress.org,
+// duckduckgo.com, quic.nginx.org, videolan.org, news.ycombinator.com). OpenSSL шифрует запись о сессии блоками по
+// 16 байт. Запись — 143 байта плюс длина имени сайта, плюс 16 при шифре с SHA-384, плюс длина имени протокола сверх
+// двух букв, плюс один байт, когда у случайной «добавки к возрасту» старший бит единица (число тогда на байт длиннее).
+// Билет — запись, добитая до целого блока (не меньше байта добавки), и 64 байта служебных; сообщение — ещё 25.
+func nginxTicketLen(cs tls.ConnectionState, ageAddHigh bool) int {
+	n := 143 + len(cs.ServerName) + max(len(cs.NegotiatedProtocol)-2, 0)
+	if cs.CipherSuite == tls.TLS_AES_256_GCM_SHA384 {
+		n += 16
+	}
+	if ageAddHigh {
+		n++
+	}
+	return 64 + 16*(n/16+1)
+}
 
 func (h *cryptoSetup) nginxTickets(conf *tls.Config) {
 	conf.WrapSession = func(cs tls.ConnectionState, ss *tls.SessionState) ([]byte, error) {
-		t, err := conf.EncryptTicket(cs, ss)
+		bare, err := conf.EncryptTicket(cs, ss)
 		if err != nil {
 			return nil, err
 		}
-		if n := nginxTicketLen - len(t) - 3; n >= 0 { // запись в Extra — это её длина (3 байта) и сами байты
-			ss.Extra = append(ss.Extra, make([]byte, n))
-			if t, err = conf.EncryptTicket(cs, ss); err != nil {
-				return nil, err
+		extra := ss.Extra
+		var out [2][]byte
+		rand.Read(h.ageAdd[:])
+		for i := range out {
+			out[i] = bare
+			// запись в Extra — это её длина (3 байта) и сами байты
+			if n := nginxTicketLen(cs, h.ageAdd[i*4]&0x80 != 0) - len(bare) - 3; n >= 0 {
+				ss.Extra = append(extra[:len(extra):len(extra)], make([]byte, n))
+				if out[i], err = conf.EncryptTicket(cs, ss); err != nil {
+					return nil, err
+				}
 			}
 		}
-		h.ticket2, _ = conf.EncryptTicket(cs, ss)
-		return t, nil
+		h.ticket2 = out[1]
+		return out[0], nil
 	}
 	conf.UnwrapSession = func(identity []byte, cs tls.ConnectionState) (*tls.SessionState, error) {
 		return conf.DecryptTicket(identity, cs)
@@ -467,11 +487,13 @@ func (h *cryptoSetup) nginxTicketMessages(msg []byte) [][]byte {
 	if len(msg) < ext+2 || len(msg) != ext+2+(int(msg[ext])<<8|int(msg[ext+1])) {
 		return [][]byte{msg}
 	}
-	build := func(ticket []byte) []byte {
-		m := append([]byte{}, msg[:p+2]...)
+	build := func(ticket, ageAdd []byte) []byte {
+		m := append([]byte{}, msg[:p]...)
+		copy(m[8:12], ageAdd) // своя добавка к возрасту: от её старшего бита зависит длина билета
+		m = append(m, byte(len(ticket)>>8), byte(len(ticket)))
 		m = append(m, ticket...)
 		exts := append([]byte{}, msg[ext+2:]...)
-		if n := nginxTicketMsgLen - (len(m) + 2 + len(exts)); n >= 4 {
+		if n := len(ticket) + 25 - (len(m) + 2 + len(exts)); n >= 4 {
 			exts = append(exts, 0x3a, 0x3a, byte((n-4)>>8), byte(n-4)) // расширение из запаса GREASE: неизвестные клиент пропускает
 			exts = append(exts, make([]byte, n-4)...)
 		}
@@ -481,9 +503,9 @@ func (h *cryptoSetup) nginxTicketMessages(msg []byte) [][]byte {
 		m[1], m[2], m[3] = byte(l>>16), byte(l>>8), byte(l)
 		return m
 	}
-	out := [][]byte{build(msg[p+2 : ext])}
-	if len(h.ticket2) == tl {
-		out = append(out, build(h.ticket2))
+	out := [][]byte{build(msg[p+2:ext], h.ageAdd[:4])}
+	if len(h.ticket2) > 0 {
+		out = append(out, build(h.ticket2, h.ageAdd[4:]))
 	}
 	return out
 }
