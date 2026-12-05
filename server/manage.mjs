@@ -621,7 +621,9 @@ export function createManager({ db, xray, queue, activeUsers, log, onRestart }) 
       // обновление: у Hysteria2 ещё нет маскировки — дописать сейчас, не ждать первой правки в админке
       const hy = (c) => (c.inbounds || []).filter((i) => i.protocol === 'hysteria').map((i) => i.streamSettings?.hysteriaSettings?.masquerade?.url || '').join();
       // и новые входы версии (вход мостов mp-link-xh в 1.11): без этого они появлялись только после первой правки настроек
-      const tags = (c) => (c.inbounds || []).map((i) => i.tag).sort().join();
+      // и где входы слушают: с 1.19 вход XHTTP при Basalt уходит на сокет за воротами. Без этой сверки ворота после
+      // обновления уже смотрели на сокет, а Xray ещё слушал порт, и Basalt не работал до первой правки настроек (05.12.2026)
+      const tags = (c) => (c.inbounds || []).map((i) => i.tag + '@' + (i.listen || '')).sort().join();
       const cfg = xray.read(), want = build(cfg, snapshot());
       if (hy(cfg) !== hy(want) || tags(cfg) !== tags(want)) {
         const r = await apply('Обновление: входы Xray', null, { history: false }); if (!r.ok) log('входы после обновления не применились:', r.error);
