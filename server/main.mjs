@@ -942,7 +942,7 @@ async function addrDomains(list, fresh) {
     if (fresh) { const r = await agent('addrcert ' + fresh, 200000); if (r.code !== 0) { put(was.split(',').filter(Boolean)); return r.code === 2 && !/домен/i.test(r.out || '') ? 'Помощник на сервере старый: обновите monolit' : last(r, 'Сертификат не выпущен') } }
     const t = await agent('tlssite', 60000);
     if (t.code !== 0) { put(was.split(',').filter(Boolean)); return last(t, 'nginx не принял сайт') }
-    setSetting(db, 'addr_domains', list.join(','));
+    setSetting(db, 'addr_domains', list.join(',')); setSetting(db, 'addr_site_rev', '2');
     const r = await mgr.apply('Имена сайта для адресов сервера', null);
     if (!r.ok) { setSetting(db, 'addr_domains', was); put(was.split(',').filter(Boolean)); await agent('tlssite', 60000); return r.error || 'Xray не принял настройки' }
     const g = await mgr.gateSync(); if (g?.ok === false) log('ворота: ' + g.error);
@@ -987,6 +987,11 @@ http.listen(Number(PORT), HOST, async () => {
   // правила фаервола не переживают перезагрузку сервера, а порты и адреса нод меняются: ставим при запуске и сверяем
   // адреса сервера нужны списку серверов (какие адреса ещё свободны, не пропал ли добавленный)
   if (!netNow) await netLook().catch(() => {});
+  // Сайт nginx для имён дополнительных адресов пишет помощник; когда его вид меняется с выпуском (1.17.1: порт 80
+  // с переадресацией), сайт надо собрать заново — один раз, по отметке
+  if (getSetting(db, 'addr_domains', '') && getSetting(db, 'addr_site_rev', '') !== '2') {
+    agent('tlssite', 60000).then((r) => { if (r.code === 0) setSetting(db, 'addr_site_rev', '2'); else log('сайт для имён адресов не пересобран: ' + (r.out || '').trim().split('\n').pop()) }).catch(() => {});
+  }
   guard.apply(true).catch((e) => log('прямой вход по UDP:', e.message)); setInterval(() => guard.apply().catch(() => {}), 5 * 60_000);
   setInterval(() => reconcile(), 5 * 60_000);
   setInterval(() => alerts().catch((e) => log('уведомления:', e.message)), 60_000);
