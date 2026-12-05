@@ -71,12 +71,19 @@ test('включение Basalt: сначала Xray без Hysteria2, пото�
   assert.equal(state().basalt, true); assert.equal(state().hy2, false); consistent('Basalt включён');
   const i = srv.log.lastIndexOf('xray-restart'), g = srv.log.findLastIndex((l) => l.startsWith('gate ') && l !== 'gate off');
   assert.ok(i >= 0 && g > i, 'ворота запускаются после перезапуска Xray, а не раньше');
+  // запасной путь по TCP — тоже через ворота: порт входа XHTTP, куда шлёт nginx, слушают они, сам вход — на сокете
+  const xh = JSON.parse(readFileSync(CFG, 'utf8')).inbounds.find((x) => x.tag === 'vsXHTTPtls');
+  assert.deepEqual([xh.listen, xh.port], ['/dev/shm/monolit-xm.sock,0666', 3333]);
+  const gc = JSON.parse(readFileSync(join(dir, 'gate', 'gate.json'), 'utf8'));
+  assert.deepEqual([gc.tunnel, gc.h2], ['unix:/dev/shm/monolit-xm.sock', 'tcp:127.0.0.1:3333']);
+  assert.equal(mgr.basalt().pad, 2);
 });
 
 test('возврат на Hysteria2: ворота гасятся перед перезапуском Xray', async () => {
   const r = await mgr.proto.set({ hy2: true }); await settle(r);
   assert.equal(state().hy2, true); assert.equal(state().basalt, false); consistent('Hysteria2 включён');
   assert.ok(srv.log.lastIndexOf('gate off') < srv.log.lastIndexOf('xray-restart'));
+  assert.equal(JSON.parse(readFileSync(CFG, 'utf8')).inbounds.find((x) => x.tag === 'vsXHTTPtls').listen, '127.0.0.1');   // вход XHTTP вернулся на свой порт
   assert.equal(srv.badRestarts, 0);
 });
 

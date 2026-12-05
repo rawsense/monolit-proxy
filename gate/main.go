@@ -47,6 +47,12 @@ type config struct {
 	// отказ на слишком длинный адрес). Задан — page не используется
 	PageSock string `json:"pageSock"` // «/dev/shm/monolit-tls.sock»
 	PageTLS  bool   `json:"pageTls"`  // на сокете TLS (сайт для входа Reality)
+	// Вход по TCP для запасного пути Basalt: тот же туннель, но человек пришёл через nginx (основной сервер) или через
+	// Reality (нода), и те отдают его запросы сюда по HTTP/2 без TLS. Нужен ради набивки первых пакетов (pad.go): её
+	// снимают ворота, а не Xray. «unix:/dev/shm/monolit-gt.sock» или «tcp:127.0.0.1:3333»
+	H2 string `json:"h2"`
+	// в начале каждого соединения этого входа — строка PROXY с адресом человека (так отдаёт Reality ноды)
+	H2Proxy bool `json:"h2Proxy"`
 	// Другие имена сайта со своими сертификатами (имена дополнительных адресов сервера): выбираются по имени из рукопожатия
 	Certs []struct {
 		Name string `json:"name"`
@@ -145,6 +151,15 @@ type upstream struct {
 	site sync.Once
 	s    *http2.Transport
 	sni  string // имя сайта из рукопожатия человека: с ним же идём к веб-серверу
+	h2   bool   // соединение пришло на вход по TCP (от nginx или Reality на этой же машине)
+	line string // строка PROXY с адресом человека, если она уже известна (вход по TCP)
+}
+
+func (u *upstream) proxyLine(remote, local net.Addr) string {
+	if u.line != "" {
+		return u.line
+	}
+	return proxyLine(remote, local)
 }
 
 // Связь с веб-сервером за страницей — тоже своя на соединение человека: в её начале его адрес
@@ -157,7 +172,7 @@ func (u *upstream) page(cfg *config, remote, local net.Addr) *http2.Transport {
 				if err != nil {
 					return nil, err
 				}
-				if _, err := c.Write([]byte(proxyLine(remote, local))); err != nil {
+				if _, err := c.Write([]byte(u.proxyLine(remote, local))); err != nil {
 					c.Close()
 					return nil, err
 				}
@@ -187,7 +202,7 @@ func (u *upstream) transport(cfg *config, remote, local net.Addr) *http2.Transpo
 					return nil, err
 				}
 				if cfg.Proxy {
-					if _, err := c.Write([]byte(proxyLine(remote, local))); err != nil {
+					if _, err := c.Write([]byte(u.proxyLine(remote, local))); err != nil {
 						c.Close()
 						return nil, err
 					}
@@ -221,7 +236,12 @@ func proxyLine(remote, local net.Addr) string {
 
 func main() {
 	file := flag.String("c", "gate.json", "файл настроек")
+	caps := flag.Bool("caps", false, "напечатать, что умеет эта сборка")
 	flag.Parse()
+	if *caps { // 2 — набивка первых пакетов и вход по TCP; по этому числу агент ноды говорит серверу, что ворота свежие
+		fmt.Println(2)
+		return
+	}
 	raw, err := os.ReadFile(*file)
 	if err != nil {
 		log.Fatalf("настройки: %v", err)
@@ -272,6 +292,10 @@ func main() {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, _ := r.Context().Value(connKey{}).(*upstream)
 		if r.URL.Path != cfg.Path && !strings.HasPrefix(r.URL.Path, cfg.Path+"/") {
+			if u != nil && u.h2 { // на вход по TCP приходит только туннель
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
 			if cfg.PageSock == "" || u == nil {
 				toPage.ServeHTTP(w, r)
 				return
@@ -328,6 +352,14 @@ func main() {
 				if body != nil {
 					p.Out.Body, p.Out.ContentLength = body, length
 				}
+				if u.h2 { // запрос от nginx на этой же машине: адрес человека в его заголовках, передаём как есть
+					for _, k := range []string{"X-Real-Ip", "X-Forwarded-For"} {
+						if v := r.Header.Values(k); len(v) > 0 {
+							p.Out.Header[k] = v
+						}
+					}
+					return
+				}
 				p.Out.Header.Del("X-Real-IP") // свой адрес человек назвать не может
 				if cfg.RealIP && remote != nil {
 					p.Out.Header.Set("X-Real-IP", remote.IP.String())
@@ -352,6 +384,9 @@ func main() {
 		}).ServeHTTP(w, r)
 	})
 
+	if cfg.H2 != "" {
+		go serveH2(cfg, handler)
+	}
 	udp, err := net.ListenPacket("udp", cfg.Listen)
 	if err != nil {
 		log.Fatalf("порт: %v", err)
@@ -415,4 +450,73 @@ func main() {
 			_ = srv.ServeQUICConn(conn)
 		}()
 	}
+}
+
+// serveH2 — вход по TCP: HTTP/2 без TLS с локального сокета или порта
+func serveH2(cfg *config, handler http.Handler) {
+	network, addr, _ := strings.Cut(cfg.H2, ":")
+	var ln net.Listener
+	for i := 0; ; i++ { // порт может ещё держать Xray, который как раз перезапускается с новыми настройками
+		if network == "unix" {
+			os.Remove(addr)
+		}
+		var err error
+		if ln, err = net.Listen(network, addr); err == nil {
+			break
+		}
+		if i%30 == 0 {
+			log.Printf("вход TCP %s: %v", cfg.H2, err)
+		}
+		time.Sleep(2 * time.Second)
+	}
+	if network == "unix" {
+		os.Chmod(addr, 0o666)
+	}
+	log.Printf("ворота слушают TCP %s", cfg.H2)
+	h2s := &http2.Server{}
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			time.Sleep(100 * time.Millisecond)
+			continue
+		}
+		go func() {
+			defer c.Close()
+			u := &upstream{h2: true, line: "PROXY UNKNOWN\r\n"}
+			if cfg.H2Proxy {
+				line, err := readProxyLine(c)
+				if err != nil {
+					return
+				}
+				u.line = line
+			}
+			defer func() {
+				if u.t != nil {
+					u.t.CloseIdleConnections()
+				}
+			}()
+			h2s.ServeConn(c, &http2.ServeConnOpts{Context: context.WithValue(context.Background(), connKey{}, u), Handler: handler})
+		}()
+	}
+}
+
+// readProxyLine читает строку PROXY первой версии побайтно: за ней сразу идёт HTTP/2, лишнего прочитать нельзя
+func readProxyLine(c net.Conn) (string, error) {
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	defer c.SetReadDeadline(time.Time{})
+	b := make([]byte, 0, 108)
+	one := make([]byte, 1)
+	for len(b) < 108 {
+		if _, err := io.ReadFull(c, one); err != nil {
+			return "", err
+		}
+		b = append(b, one[0])
+		if one[0] == '\n' {
+			if !strings.HasPrefix(string(b), "PROXY ") {
+				return "", errors.New("нет строки PROXY")
+			}
+			return string(b), nil
+		}
+	}
+	return "", errors.New("строка PROXY слишком длинная")
 }

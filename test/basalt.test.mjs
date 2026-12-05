@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb } from '../server/db.mjs';
 import { createExits } from '../server/exits.mjs';
-import { createNodes, XH_SOCK, XMUX, XMUX_BASALT, XMUX_BASALT_NODE, PAD_BASALT, PAD_ACCEPT } from '../server/nodes.mjs';
+import { GT_SOCK, createNodes, XH_SOCK, XMUX, XMUX_BASALT, XMUX_BASALT_NODE, PAD_BASALT, PAD_ACCEPT } from '../server/nodes.mjs';
 
 const TPL = { version: '1', tpl: '{"remarks":"${REMARK}","outbounds":[$PROXY_OUTBOUND]}', outbounds: {
   vision: '{"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"$DOMAIN","port":443,"users":[{"id":"$xray_uuid_vrv","flow":"xtls-rprx-vision","encryption":"none"}]}]},"streamSettings":{"network":"raw","security":"tls","tlsSettings":{"serverName":"$DOMAIN","fingerprint":"$fpBro"}}}',
@@ -87,9 +87,25 @@ test('на основном сервере: Basalt идёт на домен се
   assert.deepEqual([tcp.settings.vnext[0].address, tcp.settings.vnext[0].users[0].id, tcp.streamSettings.network, tcp.streamSettings.security, tcp.streamSettings.xhttpSettings.path], ['vpn.example.ru', u.uuid, 'xhttp', 'tls', '/mainpath']);
   // в шаблоне подписки нет XHTTP — пометка остаётся, запасного пути нет
   const { xhttp, ...noXh } = TPL.outbounds;
-  assert.deepEqual(s.nodes.render({ ...TPL, outbounds: noXh }, u, s.srv, { basalt: true }).find((x) => x.remarks === 'Швеция').basalt, {});
+  assert.deepEqual(s.nodes.render({ ...TPL, outbounds: noXh }, u, s.srv, { basalt: true }).find((x) => x.remarks === 'Швеция').basalt, { pad: 1 });
+  // набивка первых пакетов: ворота основного сервера стоят на обоих путях — клиенту сказано об этом
+  assert.equal(c.basalt.pad, 1); s.srv.basalt.pad = 2;
+  assert.equal(s.nodes.render(TPL, u, s.srv, { basalt: true }).find((x) => x.remarks === 'Швеция').basalt.pad, 2);
   assert.ok(s.nodes.userKinds(u).includes('xhttp') && !s.nodes.userKinds(u).includes('basalt'));
   // ворота выключили — подключение пропало из подписки
   delete s.srv.basalt;
   assert.equal(s.nodes.render(TPL, u, s.srv, { basalt: true }).some((x) => x.remarks === 'Швеция'), false);
+});
+
+// Запасной путь Basalt по TCP идёт через ворота ноды (набивку первых пакетов снимают они), но только когда агент
+// сказал, что её ворота это умеют: иначе клиенты XHTTP, пришедшие через Reality, упёрлись бы в сокет, которого нет
+test('нода: Reality отдаёт клиентов XHTTP воротам, когда ворота свежие; клиенту сказано про набивку на обоих путях', () => {
+  const s = setup(), u = s.users()[0]; s.line('Москва', 'basalt');
+  const dest = () => s.nodes.nodeConfig(s.node()).inbounds.find((i) => i.tag === 'in').settings.fallbacks[0];
+  const mark = () => s.nodes.render(TPL, u, s.srv, { basalt: true }).find((x) => x.remarks === 'Москва').basalt;
+  assert.deepEqual(dest(), { dest: XH_SOCK, xver: 1 }); assert.equal(mark().pad, undefined);   // ворота прежней сборки
+  s.db.prepare('UPDATE nodes SET info = ? WHERE id = 1').run(JSON.stringify({ cert: 'ru.example.ru', mirror: true, gate: true, gcap: 2 }));
+  assert.deepEqual(dest(), { dest: GT_SOCK, xver: 1 }); assert.equal(mark().pad, 2);
+  s.db.prepare('UPDATE nodes SET info = ? WHERE id = 1').run(JSON.stringify({ cert: 'ru.example.ru', mirror: true, gate: false, gcap: 0 }));
+  assert.deepEqual(dest(), { dest: XH_SOCK, xver: 1 });   // ворота остановились — XHTTP через ноду работает как раньше
 });

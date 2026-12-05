@@ -9,6 +9,7 @@ import { now, getSetting, setSetting } from './db.mjs';
 import { SOCK_TLS } from './nginx.mjs';
 import { hyMasq, H3_MARK, OLD_TAG, OLD_SOCK, LINK_XH_TAG, LINK_XH_SOCK } from './xray.mjs';
 const PAD_ACCEPT = '8-1000';   // вход XHTTP с воротами Basalt принимает и короткую набивку (nodes.mjs PAD_BASALT), и прежнюю
+const GATE_XH_SOCK = '/dev/shm/monolit-xm.sock';   // вход XHTTP за воротами, пока включён Basalt
 const HY2_TAG = 'Hysteria2';   // свой вход Hysteria2, как его называет установка
 import * as warpApi from './warp.mjs';
 
@@ -125,7 +126,7 @@ export function createManager({ db, xray, queue, activeUsers, log, onRestart }) 
     if (!s.warp_reg && process.env.MP_DATA) s.warp_reg = J(existsSync(join(process.env.MP_DATA, 'warp-reg.json')) ? readFileSync(join(process.env.MP_DATA, 'warp-reg.json'), 'utf8') : '', null);
     for (const k of ['hy2', 'xhttp']) {
       const ib = d[k] && cfg.inbounds.find((i) => i.tag === d[k].tag);
-      if (ib) { s.proto[k] = true; s.stash[k] = { ...ib, settings: { ...ib.settings, clients: [] } } }
+      if (ib) { s.proto[k] = true; s.stash[k] = { ...ib, settings: { ...ib.settings, clients: [] }, ...(String(ib.listen || '').startsWith(GATE_XH_SOCK) ? { listen: s.stash[k]?.listen || '127.0.0.1' } : {}) } }
       else if (!s.stash[k]) s.proto[k] = false;
     }
     // Основной вход после установки — Vision с сертификатом: запоминаем его вид, чтобы вернуть из Reality.
@@ -168,6 +169,12 @@ export function createManager({ db, xray, queue, activeUsers, log, onRestart }) 
     for (const i of cfg.inbounds) if (i.protocol === 'vless' && i.streamSettings?.network === 'xhttp' && i.tag !== LINK_XH_TAG && i.streamSettings.xhttpSettings) {
       if (s.proto.basalt) i.streamSettings.xhttpSettings.xPaddingBytes = PAD_ACCEPT;
       else if (i.streamSettings.xhttpSettings.xPaddingBytes === PAD_ACCEPT) delete i.streamSettings.xhttpSettings.xPaddingBytes;
+    }
+    // Basalt: запасной путь по TCP тоже идёт через ворота — набивку первых пакетов снимают они, а не Xray. nginx
+    // по-прежнему шлёт путь туннеля на порт входа XHTTP, но этот порт теперь слушают ворота, а сам вход — на сокете
+    for (const i of cfg.inbounds) if (i.protocol === 'vless' && i.streamSettings?.network === 'xhttp' && i.tag !== LINK_XH_TAG) {
+      if (gate.viaTcp(s)) i.listen = GATE_XH_SOCK + ',0666';
+      else if (String(i.listen || '').startsWith(GATE_XH_SOCK)) i.listen = s.stash.xhttp?.listen || '127.0.0.1';
     }
     // Hysteria2 без маскировки (установки до 1.10): дописать, и в сохранённое описание выключенного входа тоже
     const adminPort = Number(String(process.env.MP_LISTEN || '').split(':').pop()) || 7380;
@@ -405,11 +412,14 @@ export function createManager({ db, xray, queue, activeUsers, log, onRestart }) 
   const gate = {
     ready: () => existsSync(GATE_SRC),
     can: (s) => !!s.stash.hy2 && !!s.stash.xhttp,
+    // запасной путь по TCP ведём через ворота, когда вход XHTTP слушал порт на 127.0.0.1 (так его ставит установка)
+    viaTcp: (s) => !!s.proto.basalt && gate.can(s) && gate.ready() && !/^[/@]/.test(String(s.stash.xhttp.listen || '')) && Number(s.stash.xhttp.port) > 0,
     conf(s) {
       const hy = s.stash.hy2, xh = s.stash.xhttp, c = hy.streamSettings?.tlsSettings?.certificates?.[0] || {};
       const sock = String(xh.listen || '').split(',')[0];
       return { listen: `${hy.listen || '0.0.0.0'}:${hy.port}`, cert: c.certificateFile, key: c.keyFile, path: xh.streamSettings?.xhttpSettings?.path || '',
-        tunnel: /^[/@]/.test(sock) ? 'unix:' + sock : `tcp:${sock || '127.0.0.1'}:${xh.port}`, realIp: true,
+        tunnel: gate.viaTcp(s) ? 'unix:' + GATE_XH_SOCK : /^[/@]/.test(sock) ? 'unix:' + sock : `tcp:${sock || '127.0.0.1'}:${xh.port}`, realIp: true,
+        ...(gate.viaTcp(s) ? { h2: `tcp:${sock || '127.0.0.1'}:${xh.port}` } : {}),
         page: `http://127.0.0.1:${Number(String(process.env.MP_LISTEN || '').split(':').pop()) || 7380}${H3_MARK}`,
         // при входе Reality сайт по TCP отдаёт nginx на своём сокете: страницу по HTTP/3 берём там же, чтобы ответы совпадали
         ...(s.reality ? { pageSock: SOCK_TLS, pageTls: true } : {}),
@@ -427,7 +437,8 @@ export function createManager({ db, xray, queue, activeUsers, log, onRestart }) 
     stop: () => agent('gate off', 20000),
   };
   // для подписок, защиты порта и объявления HTTP/3: работает ли Basalt и на каком порту
-  const basalt = () => { const s = snapshot(); return s.proto.basalt && gate.can(s) ? { port: Number(s.stash.hy2.port) || 443 } : null };
+  // pad — что сказать клиенту про набивку первых пакетов: 2 — ворота стоят на обоих путях, 1 — только на QUIC
+  const basalt = () => { const s = snapshot(); return s.proto.basalt && gate.can(s) ? { port: Number(s.stash.hy2.port) || 443, pad: gate.viaTcp(s) ? 2 : 1 } : null };
 
   // Запросы на переключение идут строго по одному, и следующий ждёт, пока предыдущий дойдёт до конца (перезапуск Xray,
   // ворота). Раньше второй запрос считался от состояния до первого: включили Basalt и тут же Hysteria2 — ворота

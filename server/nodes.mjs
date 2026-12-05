@@ -27,6 +27,9 @@ const LAVE_API = '127.0.0.1:10087';                           // API служб�
 const NODE_443 = ['reality', 'xhttp'];                        // входы ноды на её 443 без домена
 // XHTTP на ноде: Reality отдаёт ему своих клиентов, приславших не Vision, а HTTP/2 (fallbacks). Наружу — только 443
 export const XH_SOCK = '/dev/shm/monolit-xh.sock';
+// Вход ворот ноды по TCP: при Basalt Reality отдаёт клиентов XHTTP сначала воротам (они снимают набивку первых
+// пакетов), а те — входу XHTTP. Так запасной путь Basalt защищён так же, как основной
+export const GT_SOCK = '/dev/shm/monolit-gt.sock';
 // Соединения XHTTP переиспользуются, как у браузера с сайтом: в Xray 26 по умолчанию одно соединение на запрос
 // (maxConcurrency 1) — та же примета, по которой Vision отличали от сайтов (25–27 соединений против 3, 29.11.2026)
 export const XMUX = { maxConcurrency: '16-32', hMaxRequestTimes: '600-900', hMaxReusableSecs: '1800-3000' };
@@ -291,7 +294,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
           out.push(Object.assign(renderOne(parsed, 'vision', { user: lineUser(u, l), server: srv }, { remark: l.name, outbound: (ob) => {
             const v = ob.settings.vnext[0]; v.address = srv.domain; v.port = srv.basalt.port; delete v.users[0].flow;
             ob.streamSettings = { network: 'xhttp', security: 'tls', tlsSettings: { serverName: srv.domain, alpn: ['h3'], fingerprint: 'chrome' }, xhttpSettings: { path: '/' + srv.xhttpPath, mode: 'stream-up', xmux: XMUX_BASALT, xPaddingBytes: PAD_BASALT } };
-          } }), { basalt: mainTcp ? { tcp: mainTcp } : {} }));   // пометка для клиента: это Basalt, а не обычный XHTTP
+          } }), { basalt: { ...(mainTcp ? { tcp: mainTcp } : {}), pad: mainTcp ? srv.basalt.pad || 1 : 1 } }));   // пометка для клиента: это Basalt, а не обычный XHTTP
           continue;
         }
         const uid = lineUuid(u.uuid, l.id), fp = srv.fp || 'firefox';
@@ -306,6 +309,8 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
           tcp.streamSettings.xhttpSettings.xmux = XMUX_BASALT;   // одно соединение TCP на сайт, как у основного пути
           cfg.basalt = { tcp };
         }
+        // набивка первых пакетов: клиенту говорим о ней, когда ворота ноды свежие — тогда и первый запрос идёт с ней
+        if (J(n.info, {}).gcap >= 2) cfg.basalt = { ...cfg.basalt, pad: gateTcp(n) && cfg.basalt?.tcp ? 2 : 1 };
         out.push(cfg); continue;
       }
       if (!e && l.proto === 'awg') { const ob = opts.awg && awg.outbound(u); if (ob) out.push(renderOne(parsed, 'awg', { user: u, server: srv }, { remark: l.name, ob })); continue }
@@ -431,7 +436,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
       api: { tag: 'api', listen: '127.0.0.1:10085', services: ['HandlerService', 'StatsService'] },
       stats: {},
       policy: { levels: { 0: { statsUserUplink: true, statsUserDownlink: true, statsUserOnline: true } } },
-      inbounds: [{ tag: 'in', listen: '0.0.0.0', port: 443, protocol: 'vless', ...sniff, settings: { clients, decryption: 'none', fallbacks: [{ dest: XH_SOCK, xver: 1 }] },   // строка PROXY: вход xh узнаёт адрес человека, иначе видит сокет
+      inbounds: [{ tag: 'in', listen: '0.0.0.0', port: 443, protocol: 'vless', ...sniff, settings: { clients, decryption: 'none', fallbacks: [{ dest: gateTcp(n) ? GT_SOCK : XH_SOCK, xver: 1 }] },   // строка PROXY: вход xh узнаёт адрес человека, иначе видит сокет
         // с доменом Reality показывает проверяющему собственный сайт ноды: её же вход Vision с настоящим сертификатом
         streamSettings: { network: 'raw', security: 'reality', realitySettings: { dest: tls(n) ? `127.0.0.1:${VISION_PORT}` : `${n.mask}:443`, serverNames: [sni(n)], privateKey: n.priv, shortIds: [n.sid] } } },
       { tag: 'agent', listen: '127.0.0.1', port: AGENT_PORT, protocol: 'mixed', settings: { auth: 'noauth', udp: false } },
@@ -471,7 +476,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
     for (const [email, v] of Object.entries(b.ips || {})) { const m = /^mp-(\d+)(?:-\d+)?$/.exec(email); if (m) Object.assign(ips[m[1]] ||= {}, v?.ips || {}) }
     online.set(n.id, { at: t, ips });
     const un = (v) => v ? Buffer.from(String(v), 'base64').toString('utf8').slice(0, 400) : '';
-    db.prepare('UPDATE nodes SET seen_at = ?, info = ? WHERE id = ?').run(t, JSON.stringify({ xray: String(b.xray || '').slice(0, 20), load: String(b.load || '').slice(0, 8), active: b.active === 'active', err: un(b.err), cert: cleanHost(b.cert), cert_err: un(b.cert_err), v: Number(b.v) || 1, mirror: Number(b.mirror) === 1, gate: Number(b.gate) === 1, lave: Number(b.lave) === 1, h2: Number(b.h2) === 1, url: String(b.url || '').slice(0, 200) }), n.id);
+    db.prepare('UPDATE nodes SET seen_at = ?, info = ? WHERE id = ?').run(t, JSON.stringify({ xray: String(b.xray || '').slice(0, 20), load: String(b.load || '').slice(0, 8), active: b.active === 'active', err: un(b.err), cert: cleanHost(b.cert), cert_err: un(b.cert_err), v: Number(b.v) || 1, mirror: Number(b.mirror) === 1, gate: Number(b.gate) === 1, gcap: Number(b.gcap) || 0, lave: Number(b.lave) === 1, h2: Number(b.h2) === 1, url: String(b.url || '').slice(0, 200) }), n.id);
   }
   // Кто сейчас подключён через ноды: добавляется к тем, кого видит Xray этого сервера
   function onlineMap() {
@@ -502,7 +507,9 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
   };
   const gateReady = () => !!gateSha('amd64');
   const gateConf = (n) => JSON.stringify({ listen: '0.0.0.0:443', cert: `/etc/letsencrypt/live/${n.domain}/fullchain.pem`, key: `/etc/letsencrypt/live/${n.domain}/privkey.pem`,
-    path: '/' + n.xhttp_path, tunnel: 'unix:' + XH_SOCK, proxy: true, page: 'http://127.0.0.1:8081' });
+    path: '/' + n.xhttp_path, tunnel: 'unix:' + XH_SOCK, proxy: true, page: 'http://127.0.0.1:8081', h2: 'unix:' + GT_SOCK, h2Proxy: true });
+  // ворота ноды работают и умеют вход по TCP (агент спросил у сборки): только тогда Reality ведёт клиентов XHTTP через них
+  const gateTcp = (n) => { const i = J(n.info, {}); return n.udp === 'basalt' && tls(n) && !!i.gate && i.gcap >= 2 };
   const gateSig = (n, arch) => n.udp === 'basalt' && tls(n) && gateSha(arch) ? sha(gateSha(arch) + gateConf(n)).slice(0, 16) : '-';
 
   // Lave через ноду только что выбрали: порт, сертификат и запасы форм людей готовим сразу, а не когда нода придёт

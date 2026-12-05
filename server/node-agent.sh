@@ -316,7 +316,10 @@ while true; do
   CERT=""
   if [ "$DOM" != "-" ]; then cert "$DOM" && { CERT=$DOM; page; }; fi
   SENT=$LAVE
-  BODY="{\"v\":6,\"gate\":$GATE,\"lave\":$LAVE,\"arch\":\"$ARCH\",\"ip\":\"$MYIP\",\"url\":\"$MN_URL\",\"mirror\":$MIRROR,\"h2\":$H2,\"sig\":\"$SIG\",\"xray\":\"$VER\",\"load\":\"$LOAD\",\"active\":\"$ACTIVE\",\"err\":\"$(printf %s "$ERR" | base64 -w0)\",\"cert\":\"$CERT\",\"cert_err\":\"$(printf %s "$CERR" | base64 -w0)\",\"stats\":[$STATS],\"ips\":{$IPS}}"
+  # что умеют ворота этой ноды: сборка отвечает числом (2 — набивка первых пакетов и вход по TCP), старая молчит
+  GCAP=0
+  [ "$GATE" = 1 ] && GCAP=$("$LIB/monolit-gate" -caps 2>/dev/null | tr -dc 0-9 | head -c 3)
+  BODY="{\"v\":6,\"gate\":$GATE,\"gcap\":${GCAP:-0},\"lave\":$LAVE,\"arch\":\"$ARCH\",\"ip\":\"$MYIP\",\"url\":\"$MN_URL\",\"mirror\":$MIRROR,\"h2\":$H2,\"sig\":\"$SIG\",\"xray\":\"$VER\",\"load\":\"$LOAD\",\"active\":\"$ACTIVE\",\"err\":\"$(printf %s "$ERR" | base64 -w0)\",\"cert\":\"$CERT\",\"cert_err\":\"$(printf %s "$CERR" | base64 -w0)\",\"stats\":[$STATS],\"ips\":{$IPS}}"
   USED=""
   if sync_to "$MN_URL"; then USED=$MN_URL
   elif [ -n "$ALT" ] && okurl "$ALT" && sync_to "$ALT"; then USED=$ALT; fi
