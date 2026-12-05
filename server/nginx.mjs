@@ -14,7 +14,9 @@ export const SOCK_TLS = '/dev/shm/monolit-tls.sock';
 
 // Сайт домена VPN для Reality: тот же сайт, что за сокетами H1/H2, но TLS здесь завершает nginx.
 // groups — [{ names: [домены], cert, key }]: у запасного домена сертификат свой, ему свой блок server
-export function realitySite(groups, { port, inc = '/etc/nginx/monolit.conf' }) {
+// http — имена, которым нужен и свой порт 80 с переадресацией на https (имена дополнительных адресов сервера:
+// у домена сервера такой блок уже есть в сайте VPN)
+export function realitySite(groups, { port, inc = '/etc/nginx/monolit.conf', http = [] }) {
   return '# monolit proxy: сайт домена VPN для входа Reality. Xray пропускает сюда всё, что не VPN; сертификат отдаёт nginx\n'
     + groups.map((g, i) => `server {
     listen unix:${SOCK_TLS} ssl http2 proxy_protocol${i ? '' : ' default_server'};
@@ -29,7 +31,14 @@ export function realitySite(groups, { port, inc = '/etc/nginx/monolit.conf' }) {
     include ${inc};
     location / { proxy_pass http://127.0.0.1:${port}; proxy_set_header Host $host; proxy_set_header X-Real-IP $remote_addr; client_max_body_size 64k; }
 }
-`).join('');
+`).join('') + (http.length ? `server {
+    listen 80;
+    server_name ${http.join(' ')};
+    server_tokens off;
+    access_log off;
+    location / { return 301 https://$host$request_uri; }
+}
+` : '');
 }
 // Домены и сертификаты из настроек установки: основной домен и запасные («домен:сертификат:ключ,…»). Без сертификата — не берём
 export function realityGroups(domain, cert, key, alt = '') {

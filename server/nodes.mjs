@@ -644,12 +644,14 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
   // У набора можно выбрать сервер для ссылки сам (kit.sub_via): '0' — основной, id — конкретная нода. Выбранная нода
   // осталась без страницы — возвращаемся к правилу по умолчанию, ссылка не должна вести в никуда
   const paged = (n) => joined(n) && tls(n) && !!J(n.info, {}).mirror;
-  const subHosts = () => all().filter(paged).map((n) => ({ id: n.id, name: n.name, host: n.domain }));
+  // у адреса сервера со своим именем страница та же, что у сервера: туда ведёт TCP 443 этого адреса
+  const pagedAddr = (a) => isAddr(a) && !!a.domain && addrLive(a) && addrProtos(a).some((p) => ['vision', 'xhttp', 'basalt'].includes(p));
+  const subHosts = () => [...all().filter(paged), ...addrs().filter(pagedAddr)].map((n) => ({ id: n.id, name: n.name, host: n.domain }));
   const subHost = (kit) => {
     const v = String(kit?.sub_via ?? '');
     if (v === '0') return '';
     const own = v && byId(v);
-    return (own && paged(own) ? own : all().find(paged))?.domain || '';
+    return (own && (paged(own) || pagedAddr(own)) ? own : all().find(paged))?.domain || '';
   };
   const mirrors = () => all().filter((n) => joined(n) && tls(n) && J(n.info, {}).mirror && now() - n.seen_at < SEEN).map((n) => ({ name: n.name, host: n.domain }));
   const cleanName = (v, max) => String(v ?? '').trim().slice(0, max);
@@ -778,7 +780,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
         if (b.name !== undefined) db.prepare('UPDATE kits SET name = ? WHERE id = ?').run(cleanName(b.name, 24) || k.name, k.id);
         if (b.title !== undefined) db.prepare('UPDATE kits SET title = ? WHERE id = ?').run(cleanName(b.title, 40), k.id);
         if (b.support_url !== undefined) db.prepare('UPDATE kits SET support_url = ? WHERE id = ?').run(cleanName(b.support_url, 200), k.id);
-        if (b.sub_via !== undefined) { const v = String(b.sub_via); if (v !== '' && v !== '0' && !subHosts().some((x) => String(x.id) === v)) return bad('У этой ноды нет своей страницы'); db.prepare('UPDATE kits SET sub_via = ? WHERE id = ?').run(v, k.id) }
+        if (b.sub_via !== undefined) { const v = String(b.sub_via); if (v !== '' && v !== '0' && !subHosts().some((x) => String(x.id) === v)) return bad('У этого сервера нет своей страницы'); db.prepare('UPDATE kits SET sub_via = ? WHERE id = ?').run(v, k.id) }
         if (b.is_default) { db.exec('UPDATE kits SET is_default = 0'); db.prepare('UPDATE kits SET is_default = 1 WHERE id = ?').run(k.id) }
         return ok();
       }

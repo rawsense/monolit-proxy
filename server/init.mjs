@@ -73,7 +73,8 @@ if (cmd === 'entry') {
 if (cmd === 'tlssite') {
   const groups = realityGroups(arg('domain'), arg('cert'), arg('key'), arg('alt'));
   if (!groups.length) fail('Нет сертификата домена: Reality без него не включить', 3);
-  writeFileSync(REALITY_SITE, realitySite(groups, { port: Number(arg('port', '7380')), inc: INC }));
+  const http = String(arg('http', '') || '').split(',').filter((d) => /^[a-z0-9.-]{4,100}$/.test(d) && groups.some((g) => g.names.includes(d)));
+  writeFileSync(REALITY_SITE, realitySite(groups, { port: Number(arg('port', '7380')), inc: INC, http }));
   console.log(JSON.stringify({ names: groups.flatMap((g) => g.names) })); process.exit(0);
 }
 

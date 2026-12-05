@@ -32,7 +32,7 @@ XRAY_CONFIG="${XRAY_CONFIG:-/usr/local/etc/xray/config.json}"
 SRC="$(cd "$(dirname "$0")" && pwd)"
 DATA=/var/lib/monolit ENVF=/etc/monolit.env BK=/root/backups STAMP=$(date +%Y%m%d-%H%M%S)
 # имена дополнительных адресов сервера (их ведёт админка): сайт Reality отвечает и под ними, каждое со своим сертификатом
-addr_alt() { local d; for d in $(cat "$DATA/addr-domains" 2>/dev/null); do [[ "$d" =~ ^[a-z0-9.-]{4,100}$ ]] && [ -s "/etc/letsencrypt/live/$d/fullchain.pem" ] && printf ',%s:/etc/letsencrypt/live/%s/fullchain.pem:/etc/letsencrypt/live/%s/privkey.pem' "$d" "$d" "$d"; done; return 0; }
+addr_alt() { local d; for d in $(cat "$DATA/addr-domains" 2>/dev/null); do [[ "$d" =~ ^[a-z0-9.-]{4,100}$ ]] && [ -s "/etc/letsencrypt/live/$d/fullchain.pem" ] && { if [ "${1:-}" = names ]; then printf '%s,' "$d"; else printf ',%s:/etc/letsencrypt/live/%s/fullchain.pem:/etc/letsencrypt/live/%s/privkey.pem' "$d" "$d" "$d"; fi; }; done; return 0; }
 LOG=/var/log/monolit-install.log
 num() { [[ "${1:-}" =~ ^[0-9]+$ ]]; }
 
@@ -484,7 +484,7 @@ if [ "$NEED_APPLY" = 1 ]; then
   echo "$OUT" >>"$LOG"
   # сайт для входа Reality: TLS принимает nginx. Пишется всегда, включается переключателем в админке
   if [ "$MODE" = bare ] || [ "$MODE" = ip2 ]; then
-    node_in -v /etc/nginx:/etc/nginx monolit-proxy node /app/server/init.mjs tlssite --domain "$DOMAIN" --port "$PORT" --cert "$CERT" --key "$KEY" --alt "$ALT$(addr_alt)" >>"$LOG" 2>&1 || warn "Сайт для Reality не собрался: включить Reality в админке не получится (подробности в $LOG)"
+    node_in -v /etc/nginx:/etc/nginx monolit-proxy node /app/server/init.mjs tlssite --domain "$DOMAIN" --port "$PORT" --cert "$CERT" --key "$KEY" --alt "$ALT$(addr_alt)" --http "$(addr_alt names)" >>"$LOG" 2>&1 || warn "Сайт для Reality не собрался: включить Reality в админке не получится (подробности в $LOG)"
   fi
   "$XRAY_BIN" run -test -c "$XRAY_CONFIG" >>"$LOG" 2>&1 || rollback "Xray не принял новый конфиг"
   nginx -t >>"$LOG" 2>&1 || rollback "nginx не принял правку"

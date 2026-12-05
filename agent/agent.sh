@@ -317,12 +317,12 @@ case "$cmd" in
     bk=/root/backups/nginx-$(date +%Y%m%d-%H%M%S)-before-reality.tgz; mkdir -p /root/backups
     tar czf "$bk" -C / etc/nginx || { echo "не получилось сохранить копию nginx"; fin 1; }
     new=1; [ -e /etc/nginx/conf.d/monolit-reality.conf ] && new=0
-    alt=${MP_ALT:-}; alt=${alt#\"}; alt=${alt%\"}
+    alt=${MP_ALT:-}; alt=${alt#\"}; alt=${alt%\"}; h80=""
     # имена дополнительных адресов сервера (список ведёт админка): у каждого свой сертификат Let's Encrypt
     for d in $(cat "${MP_DATA_DIR:-/var/lib/monolit}/addr-domains" 2>/dev/null); do
-      [[ "$d" =~ ^[a-z0-9.-]{4,100}$ ]] && [ -s "/etc/letsencrypt/live/$d/fullchain.pem" ] && alt="$alt,$d:/etc/letsencrypt/live/$d/fullchain.pem:/etc/letsencrypt/live/$d/privkey.pem"
+      [[ "$d" =~ ^[a-z0-9.-]{4,100}$ ]] && [ -s "/etc/letsencrypt/live/$d/fullchain.pem" ] && { alt="$alt,$d:/etc/letsencrypt/live/$d/fullchain.pem:/etc/letsencrypt/live/$d/privkey.pem"; h80="${h80:+$h80,}$d"; }
     done
-    out=$(docker run --rm -v /etc/nginx:/etc/nginx monolit-proxy node /app/server/init.mjs tlssite --domain "$MP_DOMAIN" --port "${MP_LISTEN##*:}" --cert "$MP_CERT" --key "$MP_KEY" --alt "$alt" 2>&1) || { echo "$out" | tail -n 2; fin 1; }
+    out=$(docker run --rm -v /etc/nginx:/etc/nginx monolit-proxy node /app/server/init.mjs tlssite --domain "$MP_DOMAIN" --port "${MP_LISTEN##*:}" --cert "$MP_CERT" --key "$MP_KEY" --alt "$alt" ${h80:+--http "$h80"} 2>&1) || { echo "$out" | tail -n 2; fin 1; }
     back() { [ $new = 1 ] && rm -f /etc/nginx/conf.d/monolit-reality.conf; tar xzf "$bk" -C /; nginx -t >/dev/null 2>&1 && systemctl reload nginx; }
     if ! t=$(nginx -t 2>&1); then back; echo "nginx не принял сайт для Reality: $(echo "$t" | grep -m1 emerg)"; fin 1; fi
     systemctl reload nginx 2>&1 || { back; fin 1; }

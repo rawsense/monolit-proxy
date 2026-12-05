@@ -145,6 +145,8 @@ test('своё имя сайта у адреса: запись в Cloudflare, с
   assert.equal((await s.api('PATCH', `/api/nodes/${id}`, { domain: 'SE2.Example.ru ' })).code, 200);
   assert.deepEqual(cfCalls, ['bad.example.ru=' + EXTRA, 'se2.example.ru=' + EXTRA]); assert.deepEqual(certs.at(-1), ['se2.example.ru', 'se2.example.ru']);
   assert.equal(s.nodes.state().addrs[0].domain, 'se2.example.ru');
+  assert.deepEqual(s.nodes.state().sub_hosts, [{ id, name: 'Швеция 2', host: 'se2.example.ru' }], 'ссылку на подписку можно вести через имя адреса');
+  assert.equal((await s.api('PATCH', `/api/kits/${s.kit}`, { sub_via: String(id) })).code, 200); assert.equal(s.nodes.subHost(s.nodes.kitOf(s.users()[0])), 'se2.example.ru');
   await s.api('POST', `/api/kits/${s.kit}/lines`, { out: id, proto: 'vision' }); await s.api('POST', `/api/kits/${s.kit}/lines`, { out: id, proto: 'hy2' });
   const u = s.users()[0], cfg = s.nodes.render(TPL, u, s.srv, { hy2: true });
   const v = cfg[0].outbounds.find((o) => o.settings?.vnext), hy = cfg[1].outbounds.find((o) => o.protocol === 'hysteria');
