@@ -309,6 +309,15 @@ func (p *packetPacker) longHeaderPacketLength(hdr *wire.ExtendedHeader, pl paylo
 	return hdr.GetLength(v) + pl.length + paddingLen
 }
 
+// shortLength (monolit): длина в заголовке такого пакета займёт один байт, а не два (см. ExtendedHeader.Append)
+func shortLength(hdr *wire.ExtendedHeader, pl payload, padding protocol.ByteCount) bool {
+	pnLen := protocol.ByteCount(hdr.PacketNumberLen)
+	if pl.length < 4-pnLen {
+		padding += 4 - pnLen - pl.length
+	}
+	return pnLen+pl.length+padding+16 < 64
+}
+
 // shortHeaderPacketLength calculates the length of a serialized short header packet.
 // It takes into account that packets that have a tiny payload need to be padded,
 // such that len(payload) + packet number len >= 4 + AEAD overhead
@@ -348,6 +357,7 @@ func (p *packetPacker) PackCoalescedPacket(onlyAck bool, maxSize protocol.ByteCo
 		return nil, err
 	}
 	var size protocol.ByteCount
+	var initialShort bool
 	if initialSealer != nil {
 		initialHdr, initialPayload = p.maybeGetCryptoPacket(
 			maxSize-protocol.ByteCount(initialSealer.Overhead()),
@@ -359,6 +369,11 @@ func (p *packetPacker) PackCoalescedPacket(onlyAck bool, maxSize protocol.ByteCo
 		)
 		if initialPayload.length > 0 {
 			size += p.longHeaderPacketLength(initialHdr, initialPayload, v) + protocol.ByteCount(initialSealer.Overhead())
+			// monolit: у маленького пакета Initial длина в заголовке — один байт. Этот байт отдаём пакету, склеенному с ним
+			// в одну датаграмму: иначе она выходила 1199 байт, а у nginx — ровно 1200
+			if initialShort = shortLength(initialHdr, initialPayload, 0); initialShort {
+				size--
+			}
 		}
 	}
 
@@ -432,6 +447,9 @@ func (p *packetPacker) PackCoalescedPacket(onlyAck bool, maxSize protocol.ByteCo
 	}
 	if initialPayload.length > 0 {
 		padding := p.initialPaddingLen(initialPayload.frames, size, maxSize)
+		if initialShort && padding > 0 && !shortLength(initialHdr, initialPayload, padding) {
+			padding-- // с добавкой длина снова занимает два байта
+		}
 		cont, err := p.appendLongHeaderPacket(buffer, initialHdr, initialPayload, padding, protocol.EncryptionInitial, initialSealer, v)
 		if err != nil {
 			buffer.Release()
