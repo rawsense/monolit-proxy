@@ -149,7 +149,9 @@ case "$cmd" in
     # Цепочка в mangle PREROUTING: после учёта соединений и до подмены адресов Docker (AmneziaWG в контейнере).
     # Вторая тройка — проброс: входы слушают другой адрес сервера (способ «Второй IP»), названные порты ведутся на него
     g=MONOLIT_ADDR
-    addrs_unfwd() { iptables -t nat -S PREROUTING 2>/dev/null | grep -- '--comment monolit-addr ' | sed 's/^-A/-D/' | while read -r r; do eval "iptables -t nat $r" 2>/dev/null; done; }
+    # проброс стоит в двух цепочках: PREROUTING — для пришедших снаружи, OUTPUT — для соединений с самого сервера.
+    # Без второй дополнительный адрес не открывался тем, кто выходит в интернет через этот же сервер (05.12.2026)
+    addrs_unfwd() { for ch in PREROUTING OUTPUT; do iptables -t nat -S $ch 2>/dev/null | grep -- '--comment monolit-addr ' | sed 's/^-A/-D/' | while read -r r; do eval "iptables -t nat $r" 2>/dev/null; done; done; }
     addrs_drop() { addrs_unfwd; iptables -t mangle -D PREROUTING -j $g 2>/dev/null; iptables -t mangle -F $g 2>/dev/null; iptables -t mangle -X $g 2>/dev/null; }
     [ "$a1" = off ] && { addrs_drop; fin 0; }
     [[ "$a1" =~ ^[0-9.,:+-]{11,1500}$ ]] && [ -z "$a2" ] || fin 2
@@ -167,8 +169,10 @@ case "$cmd" in
       [ "$udp" = - ] || iptables -t mangle -A $g -d "$ip" -p udp -m multiport --dports "$udp" -j RETURN || { addrs_drop; echo "iptables не принял порты UDP"; fin 1; }
       iptables -t mangle -A $g -d "$ip" -j DROP || { addrs_drop; echo "iptables не принял адрес $ip"; fin 1; }
       [ -n "$to" ] || continue
-      [ "$ftcp" = - ] || iptables -t nat -I PREROUTING -d "$ip/32" -p tcp -m multiport --dports "$ftcp" -m comment --comment monolit-addr -j DNAT --to-destination "$to" || { addrs_drop; echo "iptables не принял проброс TCP"; fin 1; }
-      [ "$fudp" = - ] || iptables -t nat -I PREROUTING -d "$ip/32" -p udp -m multiport --dports "$fudp" -m comment --comment monolit-addr -j DNAT --to-destination "$to" || { addrs_drop; echo "iptables не принял проброс UDP"; fin 1; }
+      for ch in PREROUTING OUTPUT; do
+        [ "$ftcp" = - ] || iptables -t nat -I $ch -d "$ip/32" -p tcp -m multiport --dports "$ftcp" -m comment --comment monolit-addr -j DNAT --to-destination "$to" || { addrs_drop; echo "iptables не принял проброс TCP"; fin 1; }
+        [ "$fudp" = - ] || iptables -t nat -I $ch -d "$ip/32" -p udp -m multiport --dports "$fudp" -m comment --comment monolit-addr -j DNAT --to-destination "$to" || { addrs_drop; echo "iptables не принял проброс UDP"; fin 1; }
+      done
     done
     iptables -t mangle -C PREROUTING -j $g 2>/dev/null || iptables -t mangle -I PREROUTING -j $g || { addrs_drop; fin 1; }
     fin 0 ;;
