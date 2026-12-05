@@ -577,7 +577,7 @@ async function adminApi(req, res, path) {
   }
   if (!authed(req)) return json(res, 401, { error: 'Нужно войти' });
   const m = /^\/api\/users\/(\d+)(\/[a-z-]+)?$/.exec(path);
-  if (/^\/api\/(nodes|kits|lines)(\/|$)/.test(path)) return nodes.api(req, res, path, { json, readBody, state: stateForAdmin, sync: () => queueSync({ full: true }), resolve: resolve4, look: () => netLook().catch(() => null), firewall: () => guard.apply(true), cf: { on: () => cf.on(), setA: (d, ip) => cf.setA(d, ip) }, addrDomains });
+  if (/^\/api\/(nodes|kits|lines)(\/|$)/.test(path)) return nodes.api(req, res, path, { json, readBody, state: stateForAdmin, sync: () => queueSync({ full: true }), resolve: resolve4, look: () => netLook().catch(() => null), firewall: () => guard.apply(true), cf: { on: () => cf.on(), setA: (d, ip) => cf.setA(d, ip) }, addrDomains, inspect: (ip, tcp) => watch.inspect(ip, tcp) });
 
   if (path === '/api/logout' && req.method === 'POST') { db.prepare('DELETE FROM sessions WHERE token = ?').run(cookie(req).mp_s); return send(res, 200, '{}', { 'set-cookie': `mp_s=; Path=${ADMIN}; Max-Age=0` }); }
   if (path === '/api/state' && req.method === 'GET') { guardVisitor = ipOf(req); return json(res, 200, stateForAdmin()); }
@@ -954,7 +954,9 @@ async function addrDomains(list, fresh) {
 const http = createServer(async (req, res) => {
   try {
     if (req.url === H3_MARK || req.url.startsWith(H3_MARK + '/') || req.url.startsWith(H3_MARK + '?')) { req.h3 = true; req.url = req.url.slice(H3_MARK.length) || '/'; if (req.url[0] !== '/') req.url = '/' + req.url }
-    const url = new URL(req.url, 'http://x'), p = decodeURIComponent(url.pathname);
+    // кривой адрес (%ff, оборванный %) — не ошибка сервера: nginx на такой отвечает обычным 404, и мы так же
+    let url, p;
+    try { url = new URL(req.url, 'http://x'); p = decodeURIComponent(url.pathname) } catch { req.resume(); return send(res, 404, NOT_FOUND, { 'content-type': 'text/html' }) }
     let m;
     if ((m = /^\/s\/([A-Za-z0-9_-]{10,40})(?:\/(json|links))?$/.exec(p)) && req.method === 'GET') return subscription(req, res, m[1], m[2] || 'auto');
     if ((m = /^\/s\/([A-Za-z0-9_-]{10,40})\/log$/.exec(p)) && req.method === 'POST') return await clientLogPost(req, res, m[1]);
@@ -987,6 +989,7 @@ http.listen(Number(PORT), HOST, async () => {
   // правила фаервола не переживают перезагрузку сервера, а порты и адреса нод меняются: ставим при запуске и сверяем
   // адреса сервера нужны списку серверов (какие адреса ещё свободны, не пропал ли добавленный)
   if (!netNow) await netLook().catch(() => {});
+  await nodes.bindServices().catch((e) => log('адреса Lave и AmneziaWG:', e.message));
   // Сайт nginx для имён дополнительных адресов пишет помощник; когда его вид меняется с выпуском (1.17.1: порт 80
   // с переадресацией), сайт надо собрать заново — один раз, по отметке
   if (getSetting(db, 'addr_domains', '') && getSetting(db, 'addr_site_rev', '') !== '2') {

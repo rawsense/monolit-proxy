@@ -129,7 +129,7 @@ const DS_KEY = (k) => (document.documentElement.dataset.store ? document.documen
 })();
 </script>
 <script>document.documentElement.classList.add('js')</script>
-<script src="_/admin.js?v=23fc40d19d" defer></script>
+<script src="_/admin.js?v=9d72ebeb07" defer></script>
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="mp-mark" viewBox="0 0 24 24"><path d="M4.5 19 V10.5 Q4.5 6 8.25 6 Q12 6 12 10.5 V19 M12 10.5 Q12 6 15.75 6 Q19.5 6 19.5 10.5 V19" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/></symbol></svg>
@@ -369,9 +369,7 @@ const DS_KEY = (k) => (document.documentElement.dataset.store ? document.documen
         <label class="choice"><input type="checkbox" role="switch" class="switch" id="mp-pr-basalt" data-k="basalt"><span><span id="mp-pr-basalt-n">Basalt</span><small id="mp-pr-basalt-h">UDP 443 вместо Hysteria2, выглядит как сайт по HTTP/3</small></span></label>
         <label class="choice"><input type="checkbox" role="switch" class="switch" id="mp-pr-xhttp" data-k="xhttp"><span>XHTTP<small id="mp-pr-xhttp-h">Через nginx, если TCP режут</small></span></label>
         <label class="choice"><input type="checkbox" role="switch" class="switch" id="mp-pr-awg"><span>AmneziaWG<small id="mp-pr-awg-h">Отдельный сервер по UDP. Для monolit client и AmneziaVPN</small></span></label>
-        <label class="field" id="mp-pr-awg-ip-f" hidden><span class="label">Адрес AmneziaWG</span><select class="select" id="mp-pr-awg-ip"></select></label>
         <label class="choice"><input type="checkbox" role="switch" class="switch" id="mp-pr-lave"><span><span id="mp-pr-lave-n">Lave</span><small id="mp-pr-lave-h">Свой вид пакетов у каждого человека, только для monolit client</small></span></label>
-        <label class="field" id="mp-pr-lave-ip-f" hidden><span class="label">Адрес Lave</span><select class="select" id="mp-pr-lave-ip"></select></label>
         <p class="mp-note">Выключенный вход пропадёт из подписок, когда приложения их обновят</p>
       </div>
       <form class="mp-section mp-managed mp-form" id="mp-guard" novalidate>
@@ -685,6 +683,7 @@ const DS_KEY = (k) => (document.documentElement.dataset.store ? document.documen
     <div class="mp-section">
       <span class="t-label">Редкие действия</span>
       <div class="alist mp-actions">
+        <button type="button" class="alist-row" id="ad-s-chk"><span class="alist-ic"><i data-lucide="search"></i></span><span class="alist-tx"><b>Проверить адрес</b><span id="ad-s-chk-r">Открывается ли из России и нет ли его в списке блокировок</span></span></button>
         <button type="button" class="alist-row mp-danger" id="ad-s-del"><span class="alist-ic"><i data-lucide="trash-2"></i></span><span class="alist-tx"><b>Убрать адрес</b><span>Его подключения пропадут из подписок</span></span></button>
       </div>
     </div>

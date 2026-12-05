@@ -168,6 +168,7 @@
   const adKind = (a) => !a.live ? 'is-bad' : a.protos.length && a.up !== false ? 'is-ok' : 'is-warn'
   function fillAd(form = true) {
     const a = addr(adId); if (!a) { $('ad-sheet').close(); return }
+    if (form) $('ad-s-chk-r').textContent = 'Открывается ли из России и нет ли его в списке блокировок'
     $('ad-s-t').textContent = a.name; $('ad-s-ip').textContent = a.addr
     $('ad-s-badge').className = 'badge badge-' + { 'is-ok': 'success', 'is-warn': 'warning', 'is-bad': 'danger' }[adKind(a)]; $('ad-s-badge').lastElementChild.textContent = a.live ? (a.protos.length ? 'Принимает людей' : 'Ничего не принимает') : 'Адреса нет на сервере'
     put($('ad-s-kv'), [['Занят', usage(a.id)], ['Сервер', S().settings.server_name]].map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join(''))
@@ -184,6 +185,26 @@
     busy(document.querySelector('[form="ad-s-form"]'), async () => {
       try { await call('PATCH', 'api/nodes/' + adId, { name: f.name.value, protos: [...f.querySelectorAll('[name=p]:checked')].map((x) => x.value), open: f.open.checked, ...(S().addr_domain?.can ? { domain: f.domain.value } : {}) }); $('ad-sheet').close(); toast({ type: 'success', title: 'Адрес сохранён', text: addr(adId)?.name }) }
       catch (err) { fail(err) }
+    })
+  })
+  // проверка адреса: точки в России открывают TCP 443, адрес ищется в выгрузке блокировок
+  const CHK = 'Открывается ли из России и нет ли его в списке блокировок'
+  const chkText = (c) => {
+    const lst = c.listed === true ? 'есть в списке блокировок' : c.listed === false ? 'в списке блокировок нет' : 'список блокировок не ответил'
+    if (c.state === 'closed') return `TCP 443 на адресе закрыт, из России не проверить; ${lst}`
+    if (c.state === 'ok') return `Открывается из России: ${c.ru_ok} из ${c.ru_all} точек, ${lst}`
+    if (c.state === 'blocked') return `Не открывается из России: ${c.failed.join(', ') || 'часть точек'}; ${lst}`
+    if (c.state === 'down') return `Не отвечает ни из России, ни из-за границы; ${lst}`
+    return `${c.error || 'Точки проверки не ответили'}; ${lst}`
+  }
+  $('ad-s-chk').addEventListener('click', () => {
+    const a = addr(adId), out = $('ad-s-chk-r'); if (!a) return
+    busy($('ad-s-chk'), async () => {
+      out.textContent = 'Проверяю, это до полуминуты'
+      try {
+        const c = A.demo() ? { state: 'ok', ru_ok: 4, ru_all: 4, failed: [], listed: false } : (await A.api('POST', `api/nodes/${a.id}/check`)).check
+        if (adId === a.id) out.textContent = chkText(c)
+      } catch (err) { out.textContent = CHK; fail(err) }
     })
   })
   $('ad-s-del').addEventListener('click', async () => {

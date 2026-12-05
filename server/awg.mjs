@@ -112,7 +112,7 @@ export function createAwg({ db, log, agent, domain, outIp, onReady }) {
   // (два одновременных «awg on» мешали друг другу создавать сеть контейнера)
   const key = (c) => `${c.port}|${outIp()}|${c.ip || ''}`;
   // Куда подключаются приложения: выбранный адрес сервера цифрами, иначе домен (он смотрит на адрес VPN)
-  const host = (c = conf()) => c.ip || domain();
+  const hostOf = (c = conf()) => c.ip || domain(), host = hostOf;
   let pending = null;
   function start(c) {
     if (pending) return pending;
@@ -181,8 +181,10 @@ export function createAwg({ db, log, agent, domain, outIp, onReady }) {
       peers: [{ publicKey: k.server, preSharedKey: k.psk, endpoint: k.endpoint, allowedIPs: ['0.0.0.0/0'], keepAlive: 25 }], awg: k.params } };
   }
   // Файл .conf для приложения AmneziaVPN и AmneziaWG
-  function confText(u, name) {
+  // at — адрес сервера, на который ведёт подключение (дополнительный адрес из списка серверов); пусто — основной
+  function confText(u, name, at = '') {
     const k = client(u); if (!k) return '';
+    if (at) k.endpoint = `${at}:${conf().port}`;
     return [`# ${String(name || '').replace(/[\r\n]/g, ' ')}`, '[Interface]', `PrivateKey = ${k.priv}`, `Address = ${k.ip}/32`, 'DNS = 1.1.1.1, 8.8.8.8', `MTU = ${MTU}`,
       ...Object.entries(k.params).map(([a, b]) => `${a} = ${b}`), '', '[Peer]', `PublicKey = ${k.server}`, `PresharedKey = ${k.psk}`,
       `Endpoint = ${k.endpoint}`, 'AllowedIPs = 0.0.0.0/0', 'PersistentKeepalive = 25', ''].join('\n');
@@ -190,9 +192,9 @@ export function createAwg({ db, log, agent, domain, outIp, onReady }) {
 
   // Ссылка vpn:// для приложения AmneziaVPN: его собственный JSON (как оно само собирает из файла .conf,
   // см. extractWireGuardConfig в amnezia-client), сжатый как qCompress — длина в 4 байтах и поток zlib — и записанный в base64url
-  function vpnLink(u, name) {
+  function vpnLink(u, name, at = '') {
     const k = client(u); if (!k) return '';
-    const c = conf(), text = confText(u, name);
+    const c = conf(), text = confText(u, name, at), host = (x) => at || hostOf(x);
     const last = { config: text, hostName: host(c), port: c.port, client_priv_key: k.priv, client_ip: `${k.ip}/32`, psk_key: k.psk, server_pub_key: k.server,
       mtu: String(MTU), persistent_keep_alive: '25', allowed_ips: ['0.0.0.0/0'], ...k.params };
     const json = Buffer.from(JSON.stringify({

@@ -5272,11 +5272,6 @@ var qrcode = function() {
     sw.disabled = a.state === 'starting'   // пока ставится — не трогать; причина написана строкой ниже
     $('mp-pr-awg-h').textContent = a.state === 'starting' ? 'Ставится. В первый раз это несколько минут'
       : a.state === 'error' ? a.error || 'Не запустился' : a.state === 'on' ? `UDP ${a.port}. Добавьте его в набор подключений` : AWG_HINT
-    // адрес выбирают, когда их на сервере несколько: AmneziaWG можно увести с адреса основного входа
-    const sel = $('mp-pr-awg-ip'), list = [...new Set([...IPS, ...(a.ip ? [a.ip] : [])])]
-    $('mp-pr-awg-ip-f').hidden = !a.on || list.length < 2
-    if (document.activeElement !== sel) { sel.replaceChildren(...[['', 'Все адреса сервера'], ...list.map((x) => [x, x])].map(([v, t]) => new Option(t, v))); sel.value = a.ip || '' }
-    sel.disabled = a.state === 'starting'
     clearInterval(awgPoll)
     if (a.state === 'starting' && !window.mpAdmin.demo()) awgPoll = setInterval(async () => { await window.mpAdmin.refresh(); paintAwg() }, 4000)
     paintGuard()
@@ -5294,10 +5289,6 @@ var qrcode = function() {
     sw.disabled = a.state === 'starting'
     $('mp-pr-lave-h').textContent = a.state === 'starting' ? 'Ставится. В первый раз это несколько минут'
       : a.state === 'error' ? a.error || 'Не запустился' : a.state === 'on' ? `UDP ${a.port}. Добавьте его в набор подключений` : LAVE_HINT
-    const sel = $('mp-pr-lave-ip'), list = [...new Set([...IPS, ...(a.ip ? [a.ip] : [])])]
-    $('mp-pr-lave-ip-f').hidden = !a.on || list.length < 2
-    if (document.activeElement !== sel) { sel.replaceChildren(...[['', 'Все адреса сервера'], ...list.map((x) => [x, x])].map(([v, t]) => new Option(t, v))); sel.value = a.ip || '' }
-    sel.disabled = a.state === 'starting'
     clearInterval(lavePoll)
     if (a.state === 'starting' && !window.mpAdmin.demo()) lavePoll = setInterval(async () => { await window.mpAdmin.refresh(); paintLave() }, 4000)
   }
@@ -5343,22 +5334,6 @@ var qrcode = function() {
       else window.mpAdmin.setState(await window.mpAdmin.api('PATCH', 'api/lave', { on }))
       toast({ type: 'success', title: on ? 'Lave включается' : 'Lave выключен' })
     } catch (err) { e.target.checked = !on; fail(err) } finally { e.target.disabled = false; paintLave(); paintGuard() }
-  })
-  $('mp-pr-lave-ip').addEventListener('change', async (e) => {
-    const ip = e.target.value
-    try {
-      if (window.mpAdmin.demo()) { const s = window.mpAdmin.state(); s.lave = { ...s.lave, ip }; window.mpAdmin.setState(s) }
-      else window.mpAdmin.setState(await window.mpAdmin.api('PATCH', 'api/lave', { ip }))
-      toast({ type: 'success', title: 'Адрес Lave изменён', text: 'Обновите подписку в приложениях' })
-    } catch (err) { fail(err) } finally { e.target.blur(); paintLave() }
-  })
-  $('mp-pr-awg-ip').addEventListener('change', async (e) => {
-    const ip = e.target.value
-    try {
-      if (window.mpAdmin.demo()) { const s = window.mpAdmin.state(); s.awg = { ...s.awg, ip }; window.mpAdmin.setState(s) }
-      else window.mpAdmin.setState(await window.mpAdmin.api('PATCH', 'api/awg', { ip }))
-      toast({ type: 'success', title: 'Адрес AmneziaWG изменён', text: 'Обновите подписку в приложениях' })
-    } catch (err) { fail(err) } finally { e.target.blur(); paintAwg() }
   })
   // поля нужны только включённому SOCKS5
   sForm.on.addEventListener('change', () => { $('mp-socks-f').hidden = !sForm.on.checked; if (!sForm.on.checked) $('mp-socks-cf').hidden = true })
@@ -6010,6 +5985,7 @@ var qrcode = function() {
   const adKind = (a) => !a.live ? 'is-bad' : a.protos.length && a.up !== false ? 'is-ok' : 'is-warn'
   function fillAd(form = true) {
     const a = addr(adId); if (!a) { $('ad-sheet').close(); return }
+    if (form) $('ad-s-chk-r').textContent = 'Открывается ли из России и нет ли его в списке блокировок'
     $('ad-s-t').textContent = a.name; $('ad-s-ip').textContent = a.addr
     $('ad-s-badge').className = 'badge badge-' + { 'is-ok': 'success', 'is-warn': 'warning', 'is-bad': 'danger' }[adKind(a)]; $('ad-s-badge').lastElementChild.textContent = a.live ? (a.protos.length ? 'Принимает людей' : 'Ничего не принимает') : 'Адреса нет на сервере'
     put($('ad-s-kv'), [['Занят', usage(a.id)], ['Сервер', S().settings.server_name]].map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join(''))
@@ -6026,6 +6002,26 @@ var qrcode = function() {
     busy(document.querySelector('[form="ad-s-form"]'), async () => {
       try { await call('PATCH', 'api/nodes/' + adId, { name: f.name.value, protos: [...f.querySelectorAll('[name=p]:checked')].map((x) => x.value), open: f.open.checked, ...(S().addr_domain?.can ? { domain: f.domain.value } : {}) }); $('ad-sheet').close(); toast({ type: 'success', title: 'Адрес сохранён', text: addr(adId)?.name }) }
       catch (err) { fail(err) }
+    })
+  })
+  // проверка адреса: точки в России открывают TCP 443, адрес ищется в выгрузке блокировок
+  const CHK = 'Открывается ли из России и нет ли его в списке блокировок'
+  const chkText = (c) => {
+    const lst = c.listed === true ? 'есть в списке блокировок' : c.listed === false ? 'в списке блокировок нет' : 'список блокировок не ответил'
+    if (c.state === 'closed') return `TCP 443 на адресе закрыт, из России не проверить; ${lst}`
+    if (c.state === 'ok') return `Открывается из России: ${c.ru_ok} из ${c.ru_all} точек, ${lst}`
+    if (c.state === 'blocked') return `Не открывается из России: ${c.failed.join(', ') || 'часть точек'}; ${lst}`
+    if (c.state === 'down') return `Не отвечает ни из России, ни из-за границы; ${lst}`
+    return `${c.error || 'Точки проверки не ответили'}; ${lst}`
+  }
+  $('ad-s-chk').addEventListener('click', () => {
+    const a = addr(adId), out = $('ad-s-chk-r'); if (!a) return
+    busy($('ad-s-chk'), async () => {
+      out.textContent = 'Проверяю, это до полуминуты'
+      try {
+        const c = A.demo() ? { state: 'ok', ru_ok: 4, ru_all: 4, failed: [], listed: false } : (await A.api('POST', `api/nodes/${a.id}/check`)).check
+        if (adId === a.id) out.textContent = chkText(c)
+      } catch (err) { out.textContent = CHK; fail(err) }
     })
   })
   $('ad-s-del').addEventListener('click', async () => {

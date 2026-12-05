@@ -9,9 +9,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -86,6 +88,39 @@ func (s *certStore) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 	}
 	s.cur = &c
 	return s.cur, nil
+}
+
+// Пределы соединений: без них ворота можно завалить соединениями, и они перестанут отвечать всем. За одним адресом
+// оператора бывает много телефонов, поэтому предел с адреса щедрый
+const (
+	maxConns      = 4096
+	maxConnsPerIP = 96
+)
+
+type limiter struct {
+	mu    sync.Mutex
+	total int
+	by    map[string]int
+}
+
+func (l *limiter) add(ip string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.total >= maxConns || l.by[ip] >= maxConnsPerIP {
+		return false
+	}
+	l.total++
+	l.by[ip]++
+	return true
+}
+
+func (l *limiter) done(ip string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.total--
+	if l.by[ip]--; l.by[ip] <= 0 {
+		delete(l.by, ip)
+	}
 }
 
 type connKey struct{}
@@ -270,16 +305,45 @@ func main() {
 		}
 		remote, _ := net.ResolveUDPAddr("udp", r.RemoteAddr)
 		local, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+		// набивка первых пакетов (pad.go): клиент просит её заголовком; тело запроса тогда в рамках, и ответ отдаём в рамках
+		padded := r.Header.Get("X-Pad") == "1"
+		var body io.ReadCloser
+		length := int64(-1)
+		if padded && r.Body != nil && r.Body != http.NoBody {
+			body = newPadReader(r.Body)
+			if r.ContentLength > 0 { // запрос с одним пакетом: вход ждёт точную длину
+				b, err := io.ReadAll(io.LimitReader(body, 2<<20))
+				if err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				body, length = io.NopCloser(bytes.NewReader(b)), int64(len(b))
+			}
+		}
 		(&httputil.ReverseProxy{
 			Rewrite: func(p *httputil.ProxyRequest) {
 				p.Out.URL.Scheme, p.Out.URL.Host = "http", r.Host
 				p.Out.Host = r.Host
+				p.Out.Header.Del("X-Pad")
+				if body != nil {
+					p.Out.Body, p.Out.ContentLength = body, length
+				}
 				p.Out.Header.Del("X-Real-IP") // свой адрес человек назвать не может
 				if cfg.RealIP && remote != nil {
 					p.Out.Header.Set("X-Real-IP", remote.IP.String())
 					// сам адрес Xray читает из X-Forwarded-For, а X-Real-IP для него — знак, что заголовкам можно верить
 					p.Out.Header.Set("X-Forwarded-For", remote.IP.String())
 				}
+			},
+			ModifyResponse: func(resp *http.Response) error {
+				if !padded {
+					resp.Header.Set("X-Pad", "1") // ворота умеют рамки: клиент начнёт просить их со следующего запроса
+					return nil
+				}
+				resp.Header.Set("X-Pad", "2")
+				resp.Header.Del("Content-Length")
+				resp.Body, resp.ContentLength = newPadWriter(resp.Body), -1
+				return nil
 			},
 			Transport:     u.transport(cfg, remote, local),
 			FlushInterval: -1, // туннель: каждый кусок ответа уходит сразу
@@ -292,7 +356,16 @@ func main() {
 	if err != nil {
 		log.Fatalf("порт: %v", err)
 	}
-	ln, err := quic.ListenEarly(udp, &tls.Config{GetCertificate: pick, NextProtos: []string{"h3"}, MinVersion: tls.VersionTLS13}, &quic.Config{})
+	ln, err := quic.ListenEarly(udp, &tls.Config{GetCertificate: pick, NextProtos: []string{"h3"}, MinVersion: tls.VersionTLS13}, &quic.Config{
+		// что сервер объявляет о себе в рукопожатии — как у nginx с настройками по умолчанию (ngx_event_quic_transport.c,
+		// ngx_http_v3_module.c): 128 потоков запросов, 3 служебных, окно потока 64 КБ, окно соединения — 131 поток по 64 КБ,
+		// срок молчания равен keepalive_timeout. Окна дальше растут сами, на скорость это не влияет
+		MaxIncomingStreams:             128,
+		MaxIncomingUniStreams:          3,
+		InitialStreamReceiveWindow:     65536,
+		InitialConnectionReceiveWindow: 131 * 65536,
+		MaxIdleTimeout:                 65 * time.Second,
+	})
 	if err != nil {
 		log.Fatalf("QUIC: %v", err)
 	}
@@ -317,12 +390,29 @@ func main() {
 		site = "через " + cfg.PageSock
 	}
 	log.Printf("ворота слушают UDP %s, туннель %s → %s, страница %s", cfg.Listen, cfg.Path, cfg.Tunnel, site)
+	lim := &limiter{by: map[string]int{}}
 	for {
 		conn, err := ln.Accept(context.Background())
 		if err != nil {
-			log.Fatalf("приём: %v", err)
+			if errors.Is(err, quic.ErrServerClosed) {
+				log.Fatalf("приём: %v", err)
+			}
+			log.Printf("приём: %v", err) // сбой одного приёма — не повод ронять ворота со всеми соединениями
+			time.Sleep(100 * time.Millisecond)
+			continue
+		}
+		ip := ""
+		if a, ok := conn.RemoteAddr().(*net.UDPAddr); ok {
+			ip = a.IP.String()
+		}
+		if !lim.add(ip) {
+			_ = conn.CloseWithError(0x107, "") // H3_EXCESSIVE_LOAD
+			continue
 		}
 		congestion.UseBBR(conn) // как у входов Xray: на мобильной сети без него скорость падает
-		go func() { _ = srv.ServeQUICConn(conn) }()
+		go func() {
+			defer lim.done(ip)
+			_ = srv.ServeQUICConn(conn)
+		}()
 	}
 }

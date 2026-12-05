@@ -409,11 +409,6 @@
     sw.disabled = a.state === 'starting'   // пока ставится — не трогать; причина написана строкой ниже
     $('mp-pr-awg-h').textContent = a.state === 'starting' ? 'Ставится. В первый раз это несколько минут'
       : a.state === 'error' ? a.error || 'Не запустился' : a.state === 'on' ? `UDP ${a.port}. Добавьте его в набор подключений` : AWG_HINT
-    // адрес выбирают, когда их на сервере несколько: AmneziaWG можно увести с адреса основного входа
-    const sel = $('mp-pr-awg-ip'), list = [...new Set([...IPS, ...(a.ip ? [a.ip] : [])])]
-    $('mp-pr-awg-ip-f').hidden = !a.on || list.length < 2
-    if (document.activeElement !== sel) { sel.replaceChildren(...[['', 'Все адреса сервера'], ...list.map((x) => [x, x])].map(([v, t]) => new Option(t, v))); sel.value = a.ip || '' }
-    sel.disabled = a.state === 'starting'
     clearInterval(awgPoll)
     if (a.state === 'starting' && !window.mpAdmin.demo()) awgPoll = setInterval(async () => { await window.mpAdmin.refresh(); paintAwg() }, 4000)
     paintGuard()
@@ -431,10 +426,6 @@
     sw.disabled = a.state === 'starting'
     $('mp-pr-lave-h').textContent = a.state === 'starting' ? 'Ставится. В первый раз это несколько минут'
       : a.state === 'error' ? a.error || 'Не запустился' : a.state === 'on' ? `UDP ${a.port}. Добавьте его в набор подключений` : LAVE_HINT
-    const sel = $('mp-pr-lave-ip'), list = [...new Set([...IPS, ...(a.ip ? [a.ip] : [])])]
-    $('mp-pr-lave-ip-f').hidden = !a.on || list.length < 2
-    if (document.activeElement !== sel) { sel.replaceChildren(...[['', 'Все адреса сервера'], ...list.map((x) => [x, x])].map(([v, t]) => new Option(t, v))); sel.value = a.ip || '' }
-    sel.disabled = a.state === 'starting'
     clearInterval(lavePoll)
     if (a.state === 'starting' && !window.mpAdmin.demo()) lavePoll = setInterval(async () => { await window.mpAdmin.refresh(); paintLave() }, 4000)
   }
@@ -480,22 +471,6 @@
       else window.mpAdmin.setState(await window.mpAdmin.api('PATCH', 'api/lave', { on }))
       toast({ type: 'success', title: on ? 'Lave включается' : 'Lave выключен' })
     } catch (err) { e.target.checked = !on; fail(err) } finally { e.target.disabled = false; paintLave(); paintGuard() }
-  })
-  $('mp-pr-lave-ip').addEventListener('change', async (e) => {
-    const ip = e.target.value
-    try {
-      if (window.mpAdmin.demo()) { const s = window.mpAdmin.state(); s.lave = { ...s.lave, ip }; window.mpAdmin.setState(s) }
-      else window.mpAdmin.setState(await window.mpAdmin.api('PATCH', 'api/lave', { ip }))
-      toast({ type: 'success', title: 'Адрес Lave изменён', text: 'Обновите подписку в приложениях' })
-    } catch (err) { fail(err) } finally { e.target.blur(); paintLave() }
-  })
-  $('mp-pr-awg-ip').addEventListener('change', async (e) => {
-    const ip = e.target.value
-    try {
-      if (window.mpAdmin.demo()) { const s = window.mpAdmin.state(); s.awg = { ...s.awg, ip }; window.mpAdmin.setState(s) }
-      else window.mpAdmin.setState(await window.mpAdmin.api('PATCH', 'api/awg', { ip }))
-      toast({ type: 'success', title: 'Адрес AmneziaWG изменён', text: 'Обновите подписку в приложениях' })
-    } catch (err) { fail(err) } finally { e.target.blur(); paintAwg() }
   })
   // поля нужны только включённому SOCKS5
   sForm.on.addEventListener('change', () => { $('mp-socks-f').hidden = !sForm.on.checked; if (!sForm.on.checked) $('mp-socks-cf').hidden = true })

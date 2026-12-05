@@ -57,6 +57,27 @@ async function tcp(host, list) {
   return out;
 }
 
+// Выгрузка заблокированных адресов и подсетей (antifilter): берём не чаще раза в 6 часов
+const LIST = 'https://antifilter.download/list/allyouneed.lst';
+const num = (ip) => ip.split('.').reduce((a, x) => a * 256 + Number(x), 0);
+export function inList(ip, lines) {
+  const n = num(ip);
+  return lines.some((l) => { const [a, m = '32'] = l.split('/'), size = 2 ** (32 - Number(m)), b = num(a) - (num(a) % size); return n >= b && n < b + size });
+}
+let list = null, listAt = 0;
+// true — адрес в выгрузке, false — нет, null — выгрузку взять не получилось
+async function listed(ip) {
+  try {
+    if (!list || Date.now() - listAt > 6 * 3600e3) {
+      const r = await fetch(LIST, { signal: AbortSignal.timeout(15000) }); if (!r.ok) throw new Error('нет ответа');
+      const rows = (await r.text()).split('\n').map((s) => s.trim()).filter((l) => /^\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?$/.test(l));
+      if (rows.length < 100) throw new Error('пустая выгрузка');
+      list = rows; listAt = Date.now();
+    }
+    return inList(ip, list);
+  } catch { return null }
+}
+
 // Итог по точкам. Блокировку включают у операторов по очереди: не открыла хотя бы одна исправная точка в России —
 // адрес уже режут, остальные сети на подходе (26.11.2026: Москва открывала, Петербург нет, а у людей VPN уже не работал)
 export function verdict(ru, abroad) {
@@ -173,6 +194,13 @@ export function createWatch({ db, log, server, adminUrl, listen = () => '' }) {
   return {
     check, plan, notify,
     probe: (ip) => measure(ip),   // проверить адрес, ничего не записывая и никому не сообщая (до перевода VPN на него)
+    // проверка дополнительного адреса из его карточки: точки в России и выгрузка блокировок. tcp — открыт ли на адресе
+    // TCP 443: закрытый порт точки не откроют, и это выглядело бы как блокировка
+    inspect: async (ip, tcp) => {
+      const [m, l] = await Promise.all([tcp ? measure(ip).catch((e) => ({ state: 'unknown', error: e.message })) : { state: 'closed' }, listed(ip)]);
+      const ru = (m.ru || []).filter((x) => x.healthy);
+      return { state: m.state, error: m.error || '', ru_ok: ru.filter((x) => x.ok).length, ru_all: ru.length, failed: ru.filter((x) => !x.ok).map((x) => x.city), listed: l };
+    },
     state: () => ({ ...(state() || { state: 'none' }), on: on(), every: every() / 60, pending: getSetting(db, 'watch_pending', ''), running: !!running }),
     start: () => plan(on() && !state() ? 120 : undefined),
   };

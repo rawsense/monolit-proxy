@@ -7,6 +7,7 @@ import { createExits } from '../server/exits.mjs';
 import { createNodes } from '../server/nodes.mjs';
 import { createGuard, guardCmd, addrsCmd } from '../server/guard.mjs';
 import { openDb } from '../server/db.mjs';
+import { inList } from '../server/watch.mjs';
 
 const TPL = { version: '1', tpl: '{"remarks":"${REMARK}","outbounds":[$PROXY_OUTBOUND]}', outbounds: {
   vision: '{"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"$DOMAIN","port":443,"users":[{"id":"$xray_uuid_vrv","flow":"xtls-rprx-vision","encryption":"none"}]}]},"streamSettings":{"network":"raw","security":"tls","tlsSettings":{"serverName":"$DOMAIN","fingerprint":"$fpBro"}}}',
@@ -14,14 +15,15 @@ const TPL = { version: '1', tpl: '{"remarks":"${REMARK}","outbounds":[$PROXY_OUT
   hy2: '{"tag":"proxy","protocol":"hysteria","settings":{"version":2,"address":"$DOMAIN","port":443},"streamSettings":{"network":"hysteria","security":"tls","tlsSettings":{"serverName":"$DOMAIN"},"hysteriaSettings":{"version":2,"auth":"$xray_shortIds_vrv"}}}' } };
 const MAIN = '203.0.113.7', EXTRA = '203.0.113.19', THIRD = '203.0.113.20';
 
-function setup({ ips = [MAIN, EXTRA, THIRD], laveIp = '', fwCode = 0, bind = '', reality = null, more = {} } = {}) {
-  const db = openDb(':memory:'), calls = [];
+function setup({ ips = [MAIN, EXTRA, THIRD], laveIp = '', fwCode = 0, bind = '', reality = null, more = {}, laveSet = false } = {}) {
+  const db = openDb(':memory:'), calls = [], sets = [];
   const d = { vision: { tag: 'v', port: 443, listen: '0.0.0.0' }, xhttp: { tag: 'x', port: 443, path: 'p' }, hy2: { tag: 'h', port: 443 } };
   const xray = { detect: () => d, addClient: async () => {}, removeClient: async () => {} };
   const exits = createExits({ db, log: () => {} });
   const users = () => db.prepare('SELECT * FROM users ORDER BY id').all();
   const srv = { name: 'main', domain: 'vpn.example.ru', fp: 'firefox', xhttpPath: 'p', ports: { vision: 443, hy2: 443, xhttp: 443 }, basalt: { port: 443 }, reality };
-  const lave = { ready: () => true, conf: () => ({ port: 58061, ip: laveIp }), outbound: () => ({ tag: 'proxy', protocol: 'hysteria', settings: { address: laveIp || srv.domain, port: 58061, version: 2 }, streamSettings: { security: 'tls', tlsSettings: { serverName: 'lave' } } }), needStocks: () => {} };
+  const lave = { ready: () => true, conf: () => ({ port: 58061, ip: laveIp }), outbound: () => ({ tag: 'proxy', protocol: 'hysteria', settings: { address: laveIp || srv.domain, port: 58061, version: 2 }, streamSettings: { security: 'tls', tlsSettings: { serverName: 'lave' } } }), needStocks: () => {},
+    ...(laveSet ? { set: async ({ ip }) => { laveIp = ip; sets.push(ip); return { ok: true } } } : {}) };
   const nodes = createNodes({ db, xray, log: () => {}, dayOf: () => '2026-12-04', users, exits, server: () => srv, awg: { ready: () => false }, lave, net: () => ({ ips, main: [MAIN], bind }) });
   exits.migrate?.();
   const st = { guard_on: '1', guard_ips: '198.51.100.20' };
@@ -31,7 +33,7 @@ function setup({ ips = [MAIN, EXTRA, THIRD], laveIp = '', fwCode = 0, bind = '',
   const kit = db.prepare('SELECT id FROM kits LIMIT 1').get().id;
   db.prepare('DELETE FROM kit_lines').run();
   const api = async (method, path, body = {}) => { let r; await nodes.api({ method }, {}, path, { readBody: async () => body, json: (res, code, o) => { r = { code, body: o } }, state: () => nodes.state(), sync: async () => {}, look: async () => {}, firewall: () => guard.apply(true), ...more }); return r };
-  return { db, nodes, srv, users, kit, api, calls, guard };
+  return { db, nodes, srv, users, kit, api, calls, guard, sets };
 }
 const lines = (s) => s.nodes.state().kits[0].lines;
 
@@ -158,4 +160,42 @@ test('своё имя сайта у адреса: запись в Cloudflare, с
   // убрали имя — снова имя сервера; убрали адрес с именем — список имён пересобран
   assert.equal((await s.api('PATCH', `/api/nodes/${id}`, { domain: '' })).code, 200); assert.deepEqual(certs.at(-1), ['', '']);
   assert.equal(s.nodes.render(TPL, u, s.srv, {})[0].outbounds.find((o) => o.settings?.vnext).streamSettings.realitySettings?.serverName ?? 'vpn.example.ru', 'vpn.example.ru');
+});
+
+// «Свой адрес» у Lave и AmneziaWG задавался отдельным полем; теперь адрес — галочка протокола в карточке адреса
+test('адрес Lave из прежних настроек переезжает в серверы: строка адреса с Lave, подключения идут туда же', async () => {
+  const s = setup({ laveIp: EXTRA, laveSet: true });
+  s.db.prepare("INSERT INTO kit_lines (kit_id, pos, name, out, via, proto) VALUES (?, 0, 'L', 0, 0, 'lave')").run(s.kit);
+  await s.nodes.bindServices();
+  const a = s.nodes.state().addrs.find((x) => x.addr === EXTRA);
+  assert.deepEqual(a.protos, ['lave']);
+  assert.equal(lines(s)[0].out, a.id);        // люди ходят на тот же адрес, что и раньше
+  assert.equal(lines(s)[0].problem, '');
+  assert.deepEqual(s.sets, ['']);             // служба слушает все адреса, лишнее закрывает файрвол
+  await s.nodes.bindServices(); assert.deepEqual(s.sets, ['']);   // повторный запуск ничего не меняет
+});
+
+test('Lave слушает адрес входов сервера, а отмеченный на дополнительном адресе — все адреса', async () => {
+  const s = setup({ laveIp: MAIN, bind: MAIN, laveSet: true });
+  await s.nodes.bindServices(); assert.deepEqual(s.sets, []);   // привязка к адресу входов остаётся как была
+  const id = (await s.api('POST', '/api/nodes', { kind: 'addr', ip: EXTRA })).body.node;
+  await s.api('PATCH', '/api/nodes/' + id, { protos: ['lave'] }); assert.deepEqual(s.sets, ['']);
+  await s.api('PATCH', '/api/nodes/' + id, { protos: [] }); assert.deepEqual(s.sets, ['', MAIN]);
+});
+
+test('проверка адреса: точки в России спрашиваются, только когда на адресе открыт TCP 443', async () => {
+  const asked = [], more = { inspect: async (ip, tcp) => { asked.push([ip, tcp]); return { state: tcp ? 'ok' : 'closed', listed: false } } };
+  const s = setup({ more }), id = (await s.api('POST', '/api/nodes', { kind: 'addr', ip: EXTRA })).body.node;
+  assert.equal((await s.api('POST', `/api/nodes/${id}/check`)).body.check.state, 'closed');
+  await s.api('PATCH', '/api/nodes/' + id, { protos: ['xhttp'] });
+  assert.equal((await s.api('POST', `/api/nodes/${id}/check`)).body.check.state, 'ok');
+  assert.deepEqual(asked, [[EXTRA, false], [EXTRA, true]]);
+});
+
+test('выгрузка блокировок: адрес ищется и отдельной строкой, и в подсети', () => {
+  const list = ['1.2.0.0/24', '31.59.153.0/26', '8.8.8.8'];
+  assert.equal(inList('31.59.153.20', list), true);
+  assert.equal(inList('31.59.153.84', list), false);
+  assert.equal(inList('8.8.8.8', list), true);
+  assert.equal(inList('8.8.8.9', list), false);
 });
