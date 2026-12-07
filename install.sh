@@ -538,11 +538,12 @@ if [ "$BBR" = 1 ]; then
   if [ -f /etc/sysctl.d/999-autoXRAY.conf ]; then ok "BBR уже включён (файл autoXRAY в /etc/sysctl.d)"
   elif [ ! -f /etc/sysctl.d/99-monolit.conf ]; then
     step "Включаю BBR и буферы TCP"
-    # Только повышаем: если на сервере уже больше или выбран свой алгоритм — не трогаем
+    # Только повышаем: если на сервере уже больше или выбран свой алгоритм — не трогаем. Hybla своим выбором не считаем:
+    # он для спутниковых линий, на обычной при потерях держит соединение на 2–7 Мбит/с (second → Россия, 08.12.2026)
     cur() { sysctl -n "$1" 2>/dev/null | awk '{print $NF}'; }
     L=("# monolit proxy: BBR, MTU probing и большие буферы TCP (как в autoXRAY). Только то, что было ниже")
     cc=$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || true)
-    if [[ "$cc" =~ ^(cubic|reno)?$ ]]; then L+=("net.core.default_qdisc=fq" "net.ipv4.tcp_congestion_control=bbr"); else info "Алгоритм TCP уже выбран ($cc), оставляю"; fi
+    if [[ "$cc" =~ ^(cubic|reno|hybla)?$ ]]; then L+=("net.core.default_qdisc=fq" "net.ipv4.tcp_congestion_control=bbr"); else info "Алгоритм TCP уже выбран ($cc), оставляю"; fi
     [ "$(cur net.ipv4.tcp_mtu_probing)" = 0 ] && L+=("net.ipv4.tcp_mtu_probing=1")
     for k in net.core.rmem_max net.core.wmem_max; do [ "$(cur $k || echo 0)" -lt 16777216 ] && L+=("$k=16777216"); done
     [ "$(cur net.ipv4.tcp_rmem || echo 0)" -lt 16777216 ] && L+=("net.ipv4.tcp_rmem=4096 87380 16777216")
