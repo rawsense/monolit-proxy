@@ -56,6 +56,10 @@ type config struct {
 	H2 string `json:"h2"`
 	// в начале каждого соединения этого входа — строка PROXY с адресом человека (так отдаёт Reality ноды)
 	H2Proxy bool `json:"h2Proxy"`
+	// Второй секретный путь и его вход Xray: XHTTP с шифрованием VLESS и Vision для чужих приложений. Запросы обоих
+	// путей приходят сюда одной дорогой (nginx и Reality отдают их на один порт), по входам их разводят ворота
+	Path2   string `json:"path2"`
+	Tunnel2 string `json:"tunnel2"`
 	// Другие имена сайта со своими сертификатами (имена дополнительных адресов сервера): выбираются по имени из рукопожатия
 	Certs []struct {
 		Name string `json:"name"`
@@ -292,6 +296,8 @@ func pageWriter(w http.ResponseWriter, r *http.Request, p *httputil.ReverseProxy
 type upstream struct {
 	once sync.Once
 	t    *http2.Transport
+	two  sync.Once // связь со входом второго пути
+	t2   *http2.Transport
 	site sync.Once
 	s    *http2.Transport
 	sni  string // имя сайта из рукопожатия человека: с ним же идём к веб-серверу
@@ -335,10 +341,14 @@ func (u *upstream) page(cfg *config, remote, local net.Addr) *http2.Transport {
 	return u.s
 }
 
-func (u *upstream) transport(cfg *config, remote, local net.Addr) *http2.Transport {
-	u.once.Do(func() {
-		network, addr, _ := strings.Cut(cfg.Tunnel, ":")
-		u.t = &http2.Transport{
+func (u *upstream) transport(cfg *config, remote, local net.Addr, second bool) *http2.Transport {
+	once, t, tunnel := &u.once, &u.t, cfg.Tunnel
+	if second {
+		once, t, tunnel = &u.two, &u.t2, cfg.Tunnel2
+	}
+	once.Do(func() {
+		network, addr, _ := strings.Cut(tunnel, ":")
+		*t = &http2.Transport{
 			AllowHTTP: true, // вход Xray на локальном сокете — HTTP/2 без TLS
 			DialTLSContext: func(ctx context.Context, _, _ string, _ *tls.Config) (net.Conn, error) {
 				c, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, addr)
@@ -355,7 +365,7 @@ func (u *upstream) transport(cfg *config, remote, local net.Addr) *http2.Transpo
 			},
 		}
 	})
-	return u.t
+	return *t
 }
 
 func proxyLine(remote, local net.Addr) string {
@@ -382,8 +392,8 @@ func main() {
 	file := flag.String("c", "gate.json", "файл настроек")
 	caps := flag.Bool("caps", false, "напечатать, что умеет эта сборка")
 	flag.Parse()
-	if *caps { // 2 — набивка первых пакетов и вход по TCP; по этому числу агент ноды говорит серверу, что ворота свежие
-		fmt.Println(2)
+	if *caps { // 2 — набивка первых пакетов и вход по TCP, 3 — второй путь (path2); по этому числу агент ноды говорит серверу, что умеют ворота
+		fmt.Println(3)
 		return
 	}
 	raw, err := os.ReadFile(*file)
@@ -396,6 +406,9 @@ func main() {
 	}
 	if !strings.HasPrefix(cfg.Path, "/") || len(cfg.Path) < 5 || !strings.Contains(cfg.Tunnel, ":") {
 		log.Fatal("настройки: нужен path вида /секрет и tunnel вида unix:путь или tcp:адрес")
+	}
+	if cfg.Path2 != "" && (!strings.HasPrefix(cfg.Path2, "/") || len(cfg.Path2) < 5 || cfg.Path2 == cfg.Path || !strings.Contains(cfg.Tunnel2, ":")) {
+		log.Fatal("настройки: path2 — второй путь вида /секрет, tunnel2 — его вход")
 	}
 	page, err := url.Parse(cfg.Page)
 	if cfg.PageSock == "" && (err != nil || page.Host == "") {
@@ -443,7 +456,8 @@ func main() {
 	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, _ := r.Context().Value(connKey{}).(*upstream)
-		if r.URL.Path != cfg.Path && !strings.HasPrefix(r.URL.Path, cfg.Path+"/") {
+		second := cfg.Path2 != "" && (r.URL.Path == cfg.Path2 || strings.HasPrefix(r.URL.Path, cfg.Path2+"/"))
+		if !second && r.URL.Path != cfg.Path && !strings.HasPrefix(r.URL.Path, cfg.Path+"/") {
 			if u != nil && u.h2 { // на вход по TCP приходит только туннель
 				w.WriteHeader(http.StatusNotFound)
 				return
@@ -527,7 +541,7 @@ func main() {
 				resp.Body, resp.ContentLength = newPadWriter(resp.Body), -1
 				return nil
 			},
-			Transport:     u.transport(cfg, remote, local),
+			Transport:     u.transport(cfg, remote, local, second),
 			FlushInterval: -1, // туннель: каждый кусок ответа уходит сразу
 			ErrorHandler:  func(w http.ResponseWriter, _ *http.Request, _ error) { w.WriteHeader(http.StatusBadGateway) },
 			ErrorLog:      quiet,

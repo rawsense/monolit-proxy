@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync, existsSync, statSync, renameSync, rmSync }
 import { join, extname, normalize } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openDb, now, token, newUuid, getSetting, setSetting, hashPassword, checkPassword, userState, nextReset } from './db.mjs';
-import { Xray, H3_MARK } from './xray.mjs';
+import { Xray, H3_MARK, encKeys } from './xray.mjs';
 import { AUTOXRAY_URL, parseAutoXray, hashOf, renderAll } from './template.mjs';
 import { createManager, PRESETS, agent, staleFwd, netsaveDue, alertPlan } from './manage.mjs';
 import { createWatch, tgSend, tgFindChat, resolve4 } from './watch.mjs';
@@ -60,6 +60,7 @@ const dayOf = t => DAYF.format(new Date(t * 1000));
 const serverCtx = () => {
   const d = xray.detect();
   return { name: getSetting(db, 'server_name'), domain: getSetting(db, 'domain'), fp: getSetting(db, 'fp', 'firefox'), xhttpPath: d.xhttp?.path || '', linkXh: d.vision?.reality ? d.linkXh?.path || '' : '', ports: { vision: d.vision?.port, hy2: d.hy2?.port, xhttp: 443 }, basalt: mgr.basalt(),
+    xhEnc: d.xhEnc ? { path: d.xhEnc.path, enc: encKeys(db).enc } : null,   // вход XHTTP с шифрованием: путь и ключ для подписок чужих приложений
     reality: d.vision?.reality ? mgr.reality() : null };   // основной вход переключён на Reality: ключ и короткий id для подписок и мостов
 };
 const users = () => db.prepare('SELECT * FROM users ORDER BY id').all();
@@ -926,7 +927,7 @@ function subscription(req, res, tok, mode) {
   // AmneziaWG внутри JSON понимает только monolit client: остальным клиентам такой конфиг не отдаём
   // Hysteria2 — тоже только ему: у чужих клиентов она видна по первому пакету (nodes.render)
   const own = /monolit-client\//i.test(ua);
-  const body = st === 'active' && tpl ? nodes.render(tpl.parsed, u, ctx.server, { awg: own, lave: own, hy2: own, basalt: own }) : [];
+  const body = st === 'active' && tpl ? nodes.render(tpl.parsed, u, ctx.server, { awg: own, lave: own, hy2: own, basalt: own, enc: !own }) : [];
   return send(res, 200, JSON.stringify(body, null, 2), { ...headers, 'content-type': 'application/json; charset=utf-8' });
 }
 

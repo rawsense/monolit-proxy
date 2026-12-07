@@ -7,7 +7,7 @@ import { dirname, join, basename } from 'node:path';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { now, getSetting, setSetting } from './db.mjs';
 import { SOCK_TLS } from './nginx.mjs';
-import { hyMasq, H3_MARK, OLD_TAG, OLD_SOCK, LINK_XH_TAG, LINK_XH_SOCK } from './xray.mjs';
+import { hyMasq, H3_MARK, OLD_TAG, OLD_SOCK, LINK_XH_TAG, LINK_XH_SOCK, ENC_TAG, ENC_SOCK, encPath, encKeys } from './xray.mjs';
 const PAD_ACCEPT = '8-1000';   // вход XHTTP с воротами Basalt принимает и короткую набивку (nodes.mjs PAD_BASALT), и прежнюю
 const GATE_XH_SOCK = '/dev/shm/monolit-xm.sock';   // вход XHTTP за воротами, пока включён Basalt
 const HY2_TAG = 'Hysteria2';   // свой вход Hysteria2, как его называет установка
@@ -166,6 +166,7 @@ export function createManager({ db, xray, queue, activeUsers, log, onRestart }) 
       if (s.proto[k] && !tag && s.stash[k]) cfg.inbounds.push(structuredClone(s.stash[k]));
     }
     // Basalt шлёт во вход XHTTP набивку короче обычной: пока он включён, вход принимает оба диапазона
+    cfg.inbounds = cfg.inbounds.filter((i) => i.tag !== ENC_TAG);   // вход с шифрованием собирается заново ниже
     for (const i of cfg.inbounds) if (i.protocol === 'vless' && i.streamSettings?.network === 'xhttp' && i.tag !== LINK_XH_TAG && i.streamSettings.xhttpSettings) {
       if (s.proto.basalt) i.streamSettings.xhttpSettings.xPaddingBytes = PAD_ACCEPT;
       else if (i.streamSettings.xhttpSettings.xPaddingBytes === PAD_ACCEPT) delete i.streamSettings.xhttpSettings.xPaddingBytes;
@@ -175,6 +176,13 @@ export function createManager({ db, xray, queue, activeUsers, log, onRestart }) 
     for (const i of cfg.inbounds) if (i.protocol === 'vless' && i.streamSettings?.network === 'xhttp' && i.tag !== LINK_XH_TAG) {
       if (gate.viaTcp(s)) i.listen = GATE_XH_SOCK + ',0666';
       else if (String(i.listen || '').startsWith(GATE_XH_SOCK)) i.listen = s.stash.xhttp?.listen || '127.0.0.1';
+    }
+    // XHTTP с шифрованием VLESS и Vision (xray.mjs): второй вход с теми же настройками, на своём сокете и своём пути.
+    // Есть, пока запросы XHTTP идут через ворота: они и разводят два пути по входам
+    const xh0 = cfg.inbounds.find((i) => i.protocol === 'vless' && i.streamSettings?.network === 'xhttp' && i.tag !== LINK_XH_TAG);
+    if (gate.viaTcp(s) && xh0?.streamSettings?.xhttpSettings?.path) {
+      const ss = structuredClone(xh0.streamSettings); ss.xhttpSettings.path = '/' + encPath(ss.xhttpSettings.path.replace(/^\//, ''));
+      cfg.inbounds.push({ tag: ENC_TAG, listen: ENC_SOCK + ',0666', protocol: 'vless', settings: { clients: [], decryption: encKeys(db).dec }, streamSettings: ss, ...(xh0.sniffing ? { sniffing: structuredClone(xh0.sniffing) } : {}) });
     }
     // Hysteria2 без маскировки (установки до 1.10): дописать, и в сохранённое описание выключенного входа тоже
     const adminPort = Number(String(process.env.MP_LISTEN || '').split(':').pop()) || 7380;
@@ -420,6 +428,7 @@ export function createManager({ db, xray, queue, activeUsers, log, onRestart }) 
       return { listen: `${hy.listen || '0.0.0.0'}:${hy.port}`, cert: c.certificateFile, key: c.keyFile, path: xh.streamSettings?.xhttpSettings?.path || '',
         tunnel: gate.viaTcp(s) ? 'unix:' + GATE_XH_SOCK : /^[/@]/.test(sock) ? 'unix:' + sock : `tcp:${sock || '127.0.0.1'}:${xh.port}`, realIp: true,
         ...(gate.viaTcp(s) ? { h2: `tcp:${sock || '127.0.0.1'}:${xh.port}` } : {}),
+        ...(gate.viaTcp(s) && xh.streamSettings?.xhttpSettings?.path ? { path2: '/' + encPath(xh.streamSettings.xhttpSettings.path.replace(/^\//, '')), tunnel2: 'unix:' + ENC_SOCK } : {}),
         page: `http://127.0.0.1:${Number(String(process.env.MP_LISTEN || '').split(':').pop()) || 7380}${H3_MARK}`,
         // при входе Reality сайт по TCP отдаёт nginx на своём сокете: страницу по HTTP/3 берём там же, чтобы ответы совпадали
         ...(s.reality ? { pageSock: SOCK_TLS, pageTls: true } : {}),

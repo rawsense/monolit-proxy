@@ -45,7 +45,7 @@ const agentSrv = createServer((c) => {
 await new Promise((ok) => agentSrv.listen(SOCK, ok));
 
 const { openDb } = await import('../server/db.mjs');
-const { Xray } = await import('../server/xray.mjs');
+const { Xray, ENC_TAG, ENC_SOCK, encPath, encKeys } = await import('../server/xray.mjs');
 const { createManager } = await import('../server/manage.mjs');
 const db = openDb(join(dir, 'm.db'));
 let syncing = Promise.resolve();
@@ -77,6 +77,13 @@ test('включение Basalt: сначала Xray без Hysteria2, пото�
   const gc = JSON.parse(readFileSync(join(dir, 'gate', 'gate.json'), 'utf8'));
   assert.deepEqual([gc.tunnel, gc.h2], ['unix:/dev/shm/monolit-xm.sock', 'tcp:127.0.0.1:3333']);
   assert.equal(mgr.basalt().pad, 2);
+  // рядом встал вход XHTTP с шифрованием VLESS и Vision для чужих приложений: свой сокет, путь — продолжение пути
+  // обычного входа, а разводят два пути ворота
+  const cfg = JSON.parse(readFileSync(CFG, 'utf8')), xe = cfg.inbounds.find((x) => x.tag === ENC_TAG);
+  assert.deepEqual([xe.listen, xe.port, xe.streamSettings.network, xe.streamSettings.xhttpSettings.path], [ENC_SOCK + ',0666', undefined, 'xhttp', '/' + encPath('x')]);
+  assert.equal(xe.settings.decryption, encKeys(db).dec);
+  assert.deepEqual([gc.path, gc.path2, gc.tunnel2], ['/x', '/' + encPath('x'), 'unix:' + ENC_SOCK]);
+  assert.equal(new Xray({ config: CFG }).detect().xhttp.tag, 'vsXHTTPtls');   // обычным входом XHTTP он не считается
 });
 
 test('возврат на Hysteria2: ворота гасятся перед перезапуском Xray', async () => {
@@ -84,6 +91,7 @@ test('возврат на Hysteria2: ворота гасятся перед пе
   assert.equal(state().hy2, true); assert.equal(state().basalt, false); consistent('Hysteria2 включён');
   assert.ok(srv.log.lastIndexOf('gate off') < srv.log.lastIndexOf('xray-restart'));
   assert.equal(JSON.parse(readFileSync(CFG, 'utf8')).inbounds.find((x) => x.tag === 'vsXHTTPtls').listen, '127.0.0.1');   // вход XHTTP вернулся на свой порт
+  assert.equal(JSON.parse(readFileSync(CFG, 'utf8')).inbounds.some((x) => x.tag === ENC_TAG), false);   // без ворот второй путь развести некому: входа с шифрованием нет
   assert.equal(srv.badRestarts, 0);
 });
 

@@ -4,6 +4,8 @@ import { execFile } from 'node:child_process';
 import { readFileSync, writeFileSync, renameSync, copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createHash, generateKeyPairSync } from 'node:crypto';
+import { getSetting, setSetting } from './db.mjs';
 
 export const EMAIL = id => `mp-${id}`;
 export const MAIN_TAG = 'vsRAWtlsVISION';   // основной вход, как его называет установка (и autoXRAY); чужой вход Reality своим не считаем
@@ -17,6 +19,20 @@ export const H3_MARK = '/_h3';
 // Вход XHTTP для мостов: внутри Reality основного входа, на внутреннем сокете. Мост ведёт людей по одному-двум
 // долгим соединениям HTTP/2, а не по соединению на каждое, как Vision (по числу соединений Vision отличали от сайтов, 29.11.2026)
 export const LINK_XH_TAG = 'mp-link-xh', LINK_XH_SOCK = '/dev/shm/monolit-link-xh.sock';
+// XHTTP с шифрованием VLESS и Vision — второй вход рядом с обычным XHTTP, для чужих приложений. У обычного XHTTP размеры
+// первых пакетов вложенного TLS видны сквозь внешнее шифрование; Vision их набивает, но поверх XHTTP работает только с
+// шифрованием VLESS (проверено на ядрах 26.3, 26.6 и 26.10, 07.12.2026). Вход с шифрованием не принимает старые
+// подписки без него, поэтому он отдельный: свой путь, продолжение пути обычного входа. Запросы обоих путей приходят
+// одной дорогой (nginx, Reality), по входам их разводят ворота — снаружи всё тот же 443
+export const ENC_TAG = 'mp-xh-enc', ENC_SOCK = '/dev/shm/monolit-xe.sock', ENC_FLOW = 'xtls-rprx-vision';
+export const encPath = (p) => p + createHash('sha256').update('xhe:' + p).digest('hex').slice(0, 4);
+// Ключи шифрования — одни на установку: dec — входам (этого сервера и нод), enc — людям в подписку
+export function encKeys(db) {
+  try { const k = JSON.parse(getSetting(db, 'xh_enc', '')); if (k?.dec && k?.enc) return k } catch {}
+  const { publicKey, privateKey } = generateKeyPairSync('x25519');
+  const k = { dec: 'mlkem768x25519plus.native.600s.' + privateKey.export({ format: 'jwk' }).d, enc: 'mlkem768x25519plus.native.0rtt.' + publicKey.export({ format: 'jwk' }).x };
+  setSetting(db, 'xh_enc', JSON.stringify(k)); return k;
+}
 export const hyMasq = (port) => ({ type: 'proxy', url: `http://127.0.0.1:${port}${H3_MARK}`, rewriteHost: false });
 // mp-N — люди, mpn-N — ноды (ходят сюда за людей, пришедших по мосту)
 // mp-N-x<выход><d|b> — тот же человек на подключении с выходом через прокси (exits.mjs), mpn-N-x… — нода с такими людьми
@@ -33,6 +49,7 @@ export class Xray {
     out.visionOld = (cfg.inbounds || []).some(i => i.tag === OLD_TAG);   // идёт мягкий переход на Reality
     for (const i of cfg.inbounds || []) {
       if (i.tag === OLD_TAG) continue;   // переходный вход — не «основной вход Vision»
+      if (i.tag === ENC_TAG) { out.xhEnc = { tag: i.tag, listen: i.listen, path: (i.streamSettings?.xhttpSettings?.path || '').replace(/^\//, '') }; continue }
       if (i.tag === LINK_XH_TAG) { out.linkXh = { tag: i.tag, listen: i.listen, path: (i.streamSettings?.xhttpSettings?.path || '').replace(/^\//, '') }; continue }
       const ss = i.streamSettings || {};
       // основной вход: Vision с сертификатом в самом Xray или Reality (тогда сертификат отдаёт nginx) — для людей это одно подключение
@@ -51,6 +68,7 @@ export class Xray {
     const email = u.email || EMAIL(u.id);
     if (kind === 'vision') return { id: u.uuid, flow: 'xtls-rprx-vision', email, level: 0 };
     if (kind === 'xhttp') return { id: u.uuid, email, level: 0 };
+    if (kind === 'xhEnc') return { id: u.uuid, flow: ENC_FLOW, email, level: 0 };
     if (kind === 'hy2') return { auth: u.hy2, email, level: 0 };
   }
 
@@ -78,6 +96,9 @@ export class Xray {
     }
     const lx = (cfg.inbounds || []).find(i => i.tag === LINK_XH_TAG);
     if (lx && this.linkClients) { lx.settings ||= {}; lx.settings.clients = (lx.settings.clients || []).filter(c => !isOurs(c)).concat(this.linkClients().map(({ flow, ...c }) => c)) }
+    // вход с шифрованием принимает тех же людей, что обычный XHTTP
+    const xe = (cfg.inbounds || []).find(i => i.tag === ENC_TAG), xh = d.xhttp && cfg.inbounds.find(i => i.tag === d.xhttp.tag);
+    if (xe) { xe.settings ||= {}; xe.settings.clients = (xh?.settings?.clients || []).filter(isOurs).map(c => ({ ...c, flow: ENC_FLOW })) }
     return this.extra ? this.extra(cfg) : cfg;   // выходы через прокси (exits.mjs)
   }
 
@@ -132,6 +153,7 @@ export class Xray {
     try {
       // Xray требует у входа порт, даже когда добавляем только пользователя
       const inbounds = kinds.filter(k => d[k]).map(k => ({ tag: d[k].tag, port: d[k].port, listen: d[k].listen, protocol: k === 'hy2' ? 'hysteria' : 'vless', settings: { clients: this.withKeys([u]).map(x => Xray.clientsFor(x, k)), ...(k === 'hy2' ? { version: 2 } : { decryption: 'none' }) } }));
+      if (kinds.includes('xhttp') && d.xhttp && d.xhEnc) inbounds.push({ tag: d.xhEnc.tag, port: d.xhttp.port, listen: d.xhEnc.listen, protocol: 'vless', settings: { clients: this.withKeys([u]).map(x => Xray.clientsFor(x, 'xhEnc')), decryption: 'none' } });
       if (!inbounds.length) return '';   // в наборах нет входов этого сервера
       const f = join(dir, 'u.json'); writeFileSync(f, JSON.stringify({ inbounds }));
       const so = await this.run(['api', 'adu', `--server=${this.api}`, f]);
@@ -159,6 +181,7 @@ export class Xray {
     const d = this.detect(), out = [], emails = [...(keep ? [] : [EMAIL(id)]), ...this.staleKeys({ id }, keep || [])];
     if (!emails.length) return '';
     for (const k of kinds) if (d[k]) out.push(await this.run(['api', 'rmu', `--server=${this.api}`, `-tag=${d[k].tag}`, ...emails]).catch(e => e.message));
+    if (kinds.includes('xhttp') && d.xhEnc) out.push(await this.run(['api', 'rmu', `--server=${this.api}`, `-tag=${ENC_TAG}`, ...emails]).catch(e => e.message));
     // человека сняли — он не должен остаться в переходном входе до ближайшего перезапуска
     if (kinds.includes('vision') && d.visionOld) out.push(await this.run(['api', 'rmu', `--server=${this.api}`, `-tag=${OLD_TAG}`, ...emails]).catch(e => e.message));
     return out.join('\n');

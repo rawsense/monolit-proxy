@@ -12,6 +12,7 @@ import { createHash, generateKeyPairSync, randomBytes, randomInt, timingSafeEqua
 import { readFileSync, statSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import { now, token, newUuid, getSetting, userState } from './db.mjs';
+import { encPath, encKeys, ENC_FLOW } from './xray.mjs';
 import { renderOne } from './template.mjs';
 
 const sha = (s) => createHash('sha256').update(String(s)).digest('hex');
@@ -27,6 +28,8 @@ const LAVE_API = '127.0.0.1:10087';                           // API служб�
 const NODE_443 = ['reality', 'xhttp'];                        // входы ноды на её 443 без домена
 // XHTTP на ноде: Reality отдаёт ему своих клиентов, приславших не Vision, а HTTP/2 (fallbacks). Наружу — только 443
 export const XH_SOCK = '/dev/shm/monolit-xh.sock';
+// XHTTP с шифрованием VLESS и Vision на ноде (xray.mjs): второй вход, запросы к нему отдают ворота ноды
+export const XHE_SOCK = '/dev/shm/monolit-xhe.sock';
 // Вход ворот ноды по TCP: при Basalt Reality отдаёт клиентов XHTTP сначала воротам (они снимают набивку первых
 // пакетов), а те — входу XHTTP. Так запасной путь Basalt защищён так же, как основной
 export const GT_SOCK = '/dev/shm/monolit-gt.sock';
@@ -324,14 +327,23 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
       if (!parsed.outbounds[kind]) continue;
       // основной вход этого сервера в режиме Reality: тот же ключ человека, другая защита соединения
       const mainReality = !e && l.proto === 'vision' && srv.reality ? (ob) => { ob.streamSettings = realityStream(srv.domain, srv.fp || 'firefox', srv.reality) } : null;
-      out.push(renderOne(parsed, kind, { user: lineUser(u, l), server: srv }, { remark: l.name, outbound: !e ? mainReality : (ob) => {
+      // XHTTP этого сервера для чужого приложения: вход с шифрованием VLESS и Vision, если он есть
+      const mainEnc = !e && l.proto === 'xhttp' && opts.enc && srv.xhEnc ? (ob) => {
+        const x = ob.streamSettings?.xhttpSettings, us = ob.settings?.vnext?.[0]?.users?.[0]; if (!x || !us) return;
+        x.path = '/' + srv.xhEnc.path; us.encryption = srv.xhEnc.enc; us.flow = ENC_FLOW;
+      } : null;
+      out.push(renderOne(parsed, kind, { user: lineUser(u, l), server: srv }, { remark: l.name, outbound: !e ? mainReality || mainEnc : (ob) => {
         if (l.proto === 'hy2') {
           Object.assign(ob.settings, { address: n.domain, port: 443 });
           ob.streamSettings.tlsSettings.serverName = n.domain; ob.streamSettings.hysteriaSettings.auth = lineUuid(u.hy2, l.id);
           return;
         }
         const v = ob.settings.vnext[0]; v.users[0].id = lineUuid(u.uuid, l.id);
-        if (l.proto === 'xhttp') { v.address = n.addr; v.port = 443; delete v.users[0].flow; ob.streamSettings = xhttpStream(sni(n), srv.fp || 'firefox', n, n.xhttp_path); return }
+        if (l.proto === 'xhttp') {
+          v.address = n.addr; v.port = 443; delete v.users[0].flow; ob.streamSettings = xhttpStream(sni(n), srv.fp || 'firefox', n, n.xhttp_path);
+          if (opts.enc && nodeEnc(n)) { Object.assign(ob.streamSettings.xhttpSettings, { path: '/' + encPath(n.xhttp_path), mode: 'stream-up' }); v.users[0].encryption = encKeys(db).enc; v.users[0].flow = ENC_FLOW }
+          return;
+        }
         if (l.proto === 'vision') { v.address = n.domain; v.port = VISION_PORT; ob.streamSettings.tlsSettings.serverName = n.domain; return }
         v.address = n.addr; v.port = 443;
         ob.streamSettings = realityStream(sni(n), srv.fp || 'firefox', n);
@@ -349,10 +361,12 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
       if (l.proto === 'basalt' || l.proto === 'lave') continue;   // ссылкой не выражается: два пути под одним подключением
       if (e && l.proto === 'hy2') push(l, `hysteria2://${encodeURIComponent(lineUuid(u.hy2, l.id))}@${n.domain}:443?sni=${n.domain}&alpn=h3#${name}`);
       else if (e && l.proto === 'vision') push(l, `vless://${lineUuid(u.uuid, l.id)}@${n.domain}:${VISION_PORT}?encryption=none&security=tls&type=tcp&flow=xtls-rprx-vision&sni=${n.domain}&fp=${fp}#${name}`);
+      else if (e && l.proto === 'xhttp' && nodeEnc(n)) push(l, `vless://${lineUuid(u.uuid, l.id)}@${n.addr}:443?encryption=${encKeys(db).enc}&flow=${ENC_FLOW}&security=reality&type=xhttp&mode=stream-up&path=%2F${encPath(n.xhttp_path)}&extra=${encodeURIComponent(JSON.stringify({ xmux: XMUX }))}&sni=${sni(n)}&fp=${fp}&pbk=${n.pub}&sid=${n.sid}#${name}`);
       else if (e && l.proto === 'xhttp') push(l, `vless://${lineUuid(u.uuid, l.id)}@${n.addr}:443?encryption=none&security=reality&type=xhttp&mode=auto&path=%2F${n.xhttp_path}&extra=${encodeURIComponent(JSON.stringify({ xmux: XMUX }))}&sni=${sni(n)}&fp=${fp}&pbk=${n.pub}&sid=${n.sid}#${name}`);
       else if (e) push(l, `vless://${lineUuid(u.uuid, l.id)}@${n.addr}:443?encryption=none&security=reality&type=tcp&flow=xtls-rprx-vision&sni=${sni(n)}&fp=${fp}&pbk=${n.pub}&sid=${n.sid}#${name}`);
       else if (l.proto === 'vision' && srv.reality) push(l, `vless://${lu.uuid}@${d}:${srv.ports.vision}?encryption=none&security=reality&type=tcp&flow=xtls-rprx-vision&sni=${d}&fp=${fp}&pbk=${srv.reality.pub}&sid=${srv.reality.sid}#${name}`);
       else if (l.proto === 'vision') push(l, `vless://${lu.uuid}@${d}:${srv.ports.vision}?encryption=none&security=tls&type=tcp&flow=xtls-rprx-vision&sni=${d}&fp=${fp}#${name}`);
+      else if (l.proto === 'xhttp' && srv.xhEnc) push(l, `vless://${lu.uuid}@${d}:443?encryption=${srv.xhEnc.enc}&flow=${ENC_FLOW}&security=tls&type=xhttp&mode=stream-up&path=%2F${encodeURIComponent(srv.xhEnc.path)}&sni=${d}&fp=${fp}&alpn=h2#${name}`);
       else if (l.proto === 'xhttp' && srv.xhttpPath) push(l, `vless://${lu.uuid}@${d}:443?encryption=none&security=tls&type=xhttp&mode=stream-up&path=%2F${encodeURIComponent(srv.xhttpPath)}&sni=${d}&fp=${fp}&alpn=h2#${name}`);
       else if (l.proto === 'hy2') push(l, `hysteria2://${encodeURIComponent(lu.hy2)}@${d}:${srv.ports.hy2}?sni=${d}&alpn=h3#${name}`);
     } finally {
@@ -444,6 +458,9 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
         // адрес человека приходит строкой PROXY от входа Reality. Без неё у всех, кто ходит через ноду по XHTTP, устройством
         // значился 0.0.0.0 («это как», 30.11.2026), и счёт устройств для них не работал
         sockopt: { acceptProxyProtocol: true } } },
+      // те же люди на входе с шифрованием: его получают чужие приложения (render), путь — продолжение пути обычного входа
+      ...(!nodeEnc(n) ? [] : [{ tag: 'xhe', listen: `${XHE_SOCK},0666`, protocol: 'vless', ...sniff, settings: { clients: xh.map((c) => ({ ...c, flow: ENC_FLOW })), decryption: encKeys(db).dec },
+        streamSettings: { network: 'xhttp', xhttpSettings: { path: '/' + encPath(n.xhttp_path) }, sockopt: { acceptProxyProtocol: true } } }]),
       ...(!tls(n) ? [] : [
         // Vision наружу (порт 8443) и Hysteria2 (UDP 443) — только когда в наборах есть такие подключения через эту ноду.
         // Иначе лишние открытые порты рядом с «сайтом» на 443 — примета (29.11.2026). Vision остаётся на 127.0.0.1: это сайт Reality
@@ -507,9 +524,12 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
   };
   const gateReady = () => !!gateSha('amd64');
   const gateConf = (n) => JSON.stringify({ listen: '0.0.0.0:443', cert: `/etc/letsencrypt/live/${n.domain}/fullchain.pem`, key: `/etc/letsencrypt/live/${n.domain}/privkey.pem`,
-    path: '/' + n.xhttp_path, tunnel: 'unix:' + XH_SOCK, proxy: true, page: 'http://127.0.0.1:8081', h2: 'unix:' + GT_SOCK, h2Proxy: true });
+    path: '/' + n.xhttp_path, tunnel: 'unix:' + XH_SOCK, proxy: true, page: 'http://127.0.0.1:8081', h2: 'unix:' + GT_SOCK, h2Proxy: true,
+    ...(nodeEnc(n) ? { path2: '/' + encPath(n.xhttp_path), tunnel2: 'unix:' + XHE_SOCK } : {}) });
   // ворота ноды работают и умеют вход по TCP (агент спросил у сборки): только тогда Reality ведёт клиентов XHTTP через них
   const gateTcp = (n) => { const i = J(n.info, {}); return n.udp === 'basalt' && tls(n) && !!i.gate && i.gcap >= 2 };
+  // у ноды есть вход XHTTP с шифрованием: её ворота стоят на пути по TCP и умеют второй путь (сборка сказала 3)
+  const nodeEnc = (n) => gateTcp(n) && J(n.info, {}).gcap >= 3;
   const gateSig = (n, arch) => n.udp === 'basalt' && tls(n) && gateSha(arch) ? sha(gateSha(arch) + gateConf(n)).slice(0, 16) : '-';
 
   // Lave через ноду только что выбрали: порт, сертификат и запасы форм людей готовим сразу, а не когда нода придёт
