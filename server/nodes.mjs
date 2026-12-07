@@ -36,6 +36,9 @@ export const GT_SOCK = '/dev/shm/monolit-gt.sock';
 // Соединения XHTTP переиспользуются, как у браузера с сайтом: в Xray 26 по умолчанию одно соединение на запрос
 // (maxConcurrency 1) — та же примета, по которой Vision отличали от сайтов (25–27 соединений против 3, 29.11.2026)
 export const XMUX = { maxConcurrency: '16-32', hMaxRequestTimes: '600-900', hMaxReusableSecs: '1800-3000' };
+// XHTTP с шифрованием для чужих приложений: соединение живёт 15–30 минут, а не до часа — долгое соединение с большим
+// объёмом на один адрес само примета (07.12.2026). Смену на ходу проверил на ядрах 26.3, 26.6 и 26.10: без обрывов
+export const XMUX_ENC = { ...XMUX, hMaxReusableSecs: '900-1800' };
 // Набивка в заголовках XHTTP. По умолчанию у Xray 100–1000 байт: запросы выходят по 700–1300 байт, у Chrome — 370–700
 // (запись его fetch 01.12.2026). Basalt шлёт 8–160, запросы получаются 420–610. Вход принимает от 8 до 1000: и новую
 // набивку, и прежнюю — иначе обычный XHTTP у людей с необновлённой подпиской получил бы отказ («invalid padding»)
@@ -330,7 +333,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
       // XHTTP этого сервера для чужого приложения: вход с шифрованием VLESS и Vision, если он есть
       const mainEnc = !e && l.proto === 'xhttp' && opts.enc && srv.xhEnc ? (ob) => {
         const x = ob.streamSettings?.xhttpSettings, us = ob.settings?.vnext?.[0]?.users?.[0]; if (!x || !us) return;
-        x.path = '/' + srv.xhEnc.path; us.encryption = srv.xhEnc.enc; us.flow = ENC_FLOW;
+        x.path = '/' + srv.xhEnc.path; x.xmux = XMUX_ENC; us.encryption = srv.xhEnc.enc; us.flow = ENC_FLOW;
       } : null;
       out.push(renderOne(parsed, kind, { user: lineUser(u, l), server: srv }, { remark: l.name, outbound: !e ? mainReality || mainEnc : (ob) => {
         if (l.proto === 'hy2') {
@@ -341,7 +344,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
         const v = ob.settings.vnext[0]; v.users[0].id = lineUuid(u.uuid, l.id);
         if (l.proto === 'xhttp') {
           v.address = n.addr; v.port = 443; delete v.users[0].flow; ob.streamSettings = xhttpStream(sni(n), srv.fp || 'firefox', n, n.xhttp_path);
-          if (opts.enc && nodeEnc(n)) { Object.assign(ob.streamSettings.xhttpSettings, { path: '/' + encPath(n.xhttp_path), mode: 'stream-up' }); v.users[0].encryption = encKeys(db).enc; v.users[0].flow = ENC_FLOW }
+          if (opts.enc && nodeEnc(n)) { Object.assign(ob.streamSettings.xhttpSettings, { path: '/' + encPath(n.xhttp_path), mode: 'stream-up', xmux: XMUX_ENC }); v.users[0].encryption = encKeys(db).enc; v.users[0].flow = ENC_FLOW }
           return;
         }
         if (l.proto === 'vision') { v.address = n.domain; v.port = VISION_PORT; ob.streamSettings.tlsSettings.serverName = n.domain; return }
@@ -361,12 +364,12 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
       if (l.proto === 'basalt' || l.proto === 'lave') continue;   // ссылкой не выражается: два пути под одним подключением
       if (e && l.proto === 'hy2') push(l, `hysteria2://${encodeURIComponent(lineUuid(u.hy2, l.id))}@${n.domain}:443?sni=${n.domain}&alpn=h3#${name}`);
       else if (e && l.proto === 'vision') push(l, `vless://${lineUuid(u.uuid, l.id)}@${n.domain}:${VISION_PORT}?encryption=none&security=tls&type=tcp&flow=xtls-rprx-vision&sni=${n.domain}&fp=${fp}#${name}`);
-      else if (e && l.proto === 'xhttp' && nodeEnc(n)) push(l, `vless://${lineUuid(u.uuid, l.id)}@${n.addr}:443?encryption=${encKeys(db).enc}&flow=${ENC_FLOW}&security=reality&type=xhttp&mode=stream-up&path=%2F${encPath(n.xhttp_path)}&extra=${encodeURIComponent(JSON.stringify({ xmux: XMUX }))}&sni=${sni(n)}&fp=${fp}&pbk=${n.pub}&sid=${n.sid}#${name}`);
+      else if (e && l.proto === 'xhttp' && nodeEnc(n)) push(l, `vless://${lineUuid(u.uuid, l.id)}@${n.addr}:443?encryption=${encKeys(db).enc}&flow=${ENC_FLOW}&security=reality&type=xhttp&mode=stream-up&path=%2F${encPath(n.xhttp_path)}&extra=${encodeURIComponent(JSON.stringify({ xmux: XMUX_ENC }))}&sni=${sni(n)}&fp=${fp}&pbk=${n.pub}&sid=${n.sid}#${name}`);
       else if (e && l.proto === 'xhttp') push(l, `vless://${lineUuid(u.uuid, l.id)}@${n.addr}:443?encryption=none&security=reality&type=xhttp&mode=auto&path=%2F${n.xhttp_path}&extra=${encodeURIComponent(JSON.stringify({ xmux: XMUX }))}&sni=${sni(n)}&fp=${fp}&pbk=${n.pub}&sid=${n.sid}#${name}`);
       else if (e) push(l, `vless://${lineUuid(u.uuid, l.id)}@${n.addr}:443?encryption=none&security=reality&type=tcp&flow=xtls-rprx-vision&sni=${sni(n)}&fp=${fp}&pbk=${n.pub}&sid=${n.sid}#${name}`);
       else if (l.proto === 'vision' && srv.reality) push(l, `vless://${lu.uuid}@${d}:${srv.ports.vision}?encryption=none&security=reality&type=tcp&flow=xtls-rprx-vision&sni=${d}&fp=${fp}&pbk=${srv.reality.pub}&sid=${srv.reality.sid}#${name}`);
       else if (l.proto === 'vision') push(l, `vless://${lu.uuid}@${d}:${srv.ports.vision}?encryption=none&security=tls&type=tcp&flow=xtls-rprx-vision&sni=${d}&fp=${fp}#${name}`);
-      else if (l.proto === 'xhttp' && srv.xhEnc) push(l, `vless://${lu.uuid}@${d}:443?encryption=${srv.xhEnc.enc}&flow=${ENC_FLOW}&security=tls&type=xhttp&mode=stream-up&path=%2F${encodeURIComponent(srv.xhEnc.path)}&sni=${d}&fp=${fp}&alpn=h2#${name}`);
+      else if (l.proto === 'xhttp' && srv.xhEnc) push(l, `vless://${lu.uuid}@${d}:443?encryption=${srv.xhEnc.enc}&flow=${ENC_FLOW}&security=tls&type=xhttp&mode=stream-up&path=%2F${encodeURIComponent(srv.xhEnc.path)}&extra=${encodeURIComponent(JSON.stringify({ xmux: XMUX_ENC }))}&sni=${d}&fp=${fp}&alpn=h2#${name}`);
       else if (l.proto === 'xhttp' && srv.xhttpPath) push(l, `vless://${lu.uuid}@${d}:443?encryption=none&security=tls&type=xhttp&mode=stream-up&path=%2F${encodeURIComponent(srv.xhttpPath)}&sni=${d}&fp=${fp}&alpn=h2#${name}`);
       else if (l.proto === 'hy2') push(l, `hysteria2://${encodeURIComponent(lu.hy2)}@${d}:${srv.ports.hy2}?sni=${d}&alpn=h3#${name}`);
     } finally {

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb } from '../server/db.mjs';
 import { createExits } from '../server/exits.mjs';
-import { createNodes, XH_SOCK, XHE_SOCK, XMUX } from '../server/nodes.mjs';
+import { createNodes, XH_SOCK, XHE_SOCK, XMUX, XMUX_ENC } from '../server/nodes.mjs';
 import { Xray, ENC_TAG, ENC_SOCK, ENC_FLOW, encPath, encKeys } from '../server/xray.mjs';
 
 const TPL = { version: '1', tpl: '{"remarks":"${REMARK}","outbounds":[$PROXY_OUTBOUND]}', outbounds: {
@@ -72,12 +72,15 @@ test('подписка через ноду: чужому приложению �
   const ob = s.nodes.render(TPL, u, s.srv, { enc: true }).find((c) => c.remarks === 'Москва').outbounds[0], us = ob.settings.vnext[0].users[0];
   assert.deepEqual([ob.settings.vnext[0].address, ob.settings.vnext[0].port], ['203.0.113.50', 443]);
   assert.deepEqual([us.encryption, us.flow], [k.enc, ENC_FLOW]);
-  assert.deepEqual(ob.streamSettings.xhttpSettings, { path: '/' + encPath(n.xhttp_path), mode: 'stream-up', xmux: XMUX });
+  assert.deepEqual(ob.streamSettings.xhttpSettings, { path: '/' + encPath(n.xhttp_path), mode: 'stream-up', xmux: XMUX_ENC });
+  assert.deepEqual(XMUX_ENC, { maxConcurrency: '16-32', hMaxRequestTimes: '600-900', hMaxReusableSecs: '900-1800' });   // соединение живёт 15–30 минут
+  assert.deepEqual(s.nodes.render(TPL, u, s.srv, {}).find((c) => c.remarks === 'Москва').outbounds[0].streamSettings.xhttpSettings.xmux, XMUX);   // у своего клиента срок прежний
   assert.equal(ob.streamSettings.security, 'reality');
   const own = s.nodes.render(TPL, u, s.srv, {}).find((c) => c.remarks === 'Москва').outbounds[0];
   assert.deepEqual([own.settings.vnext[0].users[0].encryption, own.settings.vnext[0].users[0].flow, own.streamSettings.xhttpSettings.path], ['none', undefined, '/' + n.xhttp_path]);
   assert.equal(own.settings.vnext[0].users[0].id, us.id);   // ключ человека на обоих входах один
   const url = s.nodes.linkList(u, s.srv).find((x) => x.name === 'Москва').url;
+  assert.ok(url.includes('&extra=' + encodeURIComponent(JSON.stringify({ xmux: XMUX_ENC })) + '&'), url);
   assert.ok(url.includes(`?encryption=${k.enc}&flow=${ENC_FLOW}&security=reality&type=xhttp&mode=stream-up&path=%2F${encPath(n.xhttp_path)}&`), url);
 });
 
@@ -88,10 +91,12 @@ test('подписка на этот сервер: вход с шифрован�
   s.srv.xhEnc = { path: encPath('mainpath'), enc: k.enc };
   const ob = s.nodes.render(TPL, u, s.srv, { enc: true }).find((c) => c.remarks === 'Швеция').outbounds[0], us = ob.settings.vnext[0].users[0];
   assert.deepEqual([us.encryption, us.flow, ob.streamSettings.xhttpSettings.path, ob.streamSettings.xhttpSettings.mode, ob.streamSettings.security], [k.enc, ENC_FLOW, '/' + encPath('mainpath'), 'stream-up', 'tls']);
+  assert.deepEqual(ob.streamSettings.xhttpSettings.xmux, XMUX_ENC);
   const own = s.nodes.render(TPL, u, s.srv, {}).find((c) => c.remarks === 'Швеция').outbounds[0];
+  assert.equal(own.streamSettings.xhttpSettings.xmux, undefined);   // обычный вход этого сервера — как в шаблоне
   assert.deepEqual([own.settings.vnext[0].users[0].encryption, own.settings.vnext[0].users[0].flow, own.streamSettings.xhttpSettings.path], ['none', undefined, '/mainpath']);
   const url = s.nodes.linkList(u, s.srv).find((x) => x.name === 'Швеция').url;
-  assert.ok(url.includes(`?encryption=${k.enc}&flow=${ENC_FLOW}&security=tls&type=xhttp&mode=stream-up&path=%2F${encPath('mainpath')}&`), url);
+  assert.ok(url.includes(`?encryption=${k.enc}&flow=${ENC_FLOW}&security=tls&type=xhttp&mode=stream-up&path=%2F${encPath('mainpath')}&extra=${encodeURIComponent(JSON.stringify({ xmux: XMUX_ENC }))}&`), url);
 });
 
 test('конфиг Xray: вход с шифрованием не считается обычным XHTTP и получает тех же людей с Vision', () => {
