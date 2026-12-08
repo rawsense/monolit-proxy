@@ -281,6 +281,26 @@ set_url() {
   [ "$ALT" = "$1" ] && { ALT=""; rm -f "$DIR/url.alt"; }
   return 0
 }
+# spool_merge: снимки счётчиков, накопленные без связи, складываются в один по людям, нулевые отбрасываются. Раньше
+# каждый такт дописывал строку размером со всех людей (statsquery -reset обнуляет значения, но не убирает имена), за
+# несколько минут без связи отчёт перерастал предел тела запроса, и нода больше не могла отчитаться (08.12.2026)
+spool_merge() {
+  awk '{
+    s = $0
+    while (match(s, /"name": *"[^"]*"[^}]*/)) {
+      seg = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
+      match(seg, /"name": *"[^"]*"/); nm = substr(seg, RSTART, RLENGTH); sub(/^"name": *"/, "", nm); sub(/"$/, "", nm)
+      v = 0
+      if (match(seg, /"value": *"?[0-9]+/)) { vs = substr(seg, RSTART, RLENGTH); sub(/^"value": *"?/, "", vs); v = vs + 0 }
+      if (!(nm in sum)) order[++n] = nm
+      sum[nm] += v
+    }
+  } END {
+    out = ""
+    for (i = 1; i <= n; i++) if (sum[order[i]] > 0) out = out (out == "" ? "" : ",") "{\"name\":\"" order[i] "\",\"value\":" sprintf("%.0f", sum[order[i]]) "}"
+    if (out != "") print "{\"stat\":[" out "]}"
+  }' "$DIR/spool" > "$DIR/spool.tmp" && mv "$DIR/spool.tmp" "$DIR/spool"
+}
 sync_to() { printf %s "$BODY" > "$DIR/body"; mcurl -fsS -m 25 -X POST -H "x-node-key: $MN_KEY" -H 'content-type: application/json' --data-binary @"$DIR/body" "$1/sync" -o "$DIR/resp" 2>"$DIR/curl.err"; }
 
 DOM=$(cat "$DIR/domain" 2>/dev/null || echo -)
@@ -293,7 +313,7 @@ while true; do
     S=$(timeout 10 "$LDIR/monolit-lave" api statsquery --server=$LAPI -pattern 'user>>>mp-' -reset 2>/dev/null | tr -d '\n')
     case "$S" in \{*\}) [ "$S" != "{}" ] && echo "$S" >> "$DIR/spool" ;; esac
   fi
-  [ -f "$DIR/spool" ] && tail -n 500 "$DIR/spool" > "$DIR/spool.tmp" && mv "$DIR/spool.tmp" "$DIR/spool"
+  [ -s "$DIR/spool" ] && spool_merge
   STATS=$(paste -sd, "$DIR/spool" 2>/dev/null)
   IPS=""
   for n in $(timeout 10 "$X" api statsgetallonlineusers --server=$API 2>/dev/null | grep -o 'mp-[0-9][0-9-]*' | sort -u); do

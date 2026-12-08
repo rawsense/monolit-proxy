@@ -27,7 +27,7 @@ const fail = (msg, code = 1) => { console.error(msg); process.exit(code) };
 // Локации monolit: админка, подписки, XHTTP. Включаются в сайт домена VPN
 function incText({ port, admin, xhttpPath, xhttpPort }) {
   const px = `proxy_pass http://127.0.0.1:${port}; proxy_set_header Host $host; proxy_set_header X-Real-IP $remote_addr;`;
-  let t = `# monolit proxy: админка и страницы подписок\nlocation ^~ /${admin}/ { ${px} }\nlocation ^~ /s/ { ${px} }\n`;
+  let t = `# monolit proxy: админка и страницы подписок\nlocation ^~ /${admin}/ { ${px} }\nlocation ^~ /s/ { ${px} client_max_body_size 4m; }\n`;
   if (xhttpPath) t += `# XHTTP (stream-up через gRPC-модуль nginx, как в autoXRAY)
 location /${xhttpPath} {
     client_max_body_size 0; client_body_buffer_size 512k; grpc_buffer_size 64k;

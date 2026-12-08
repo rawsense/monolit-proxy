@@ -64,7 +64,7 @@ export function inList(ip, lines) {
   const n = num(ip);
   return lines.some((l) => { const [a, m = '32'] = l.split('/'), size = 2 ** (32 - Number(m)), b = num(a) - (num(a) % size); return n >= b && n < b + size });
 }
-let list = null, listAt = 0;
+let list = null, listAt = 0, listDrop = null;
 // true — адрес в выгрузке, false — нет, null — выгрузку взять не получилось
 async function listed(ip) {
   try {
@@ -73,6 +73,8 @@ async function listed(ip) {
       const rows = (await r.text()).split('\n').map((s) => s.trim()).filter((l) => /^\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?$/.test(l));
       if (rows.length < 100) throw new Error('пустая выгрузка');
       list = rows; listAt = Date.now();
+      // сотни тысяч строк нужны только на время проверки: через 10 минут без проверок отпускаем
+      clearTimeout(listDrop); listDrop = setTimeout(() => { list = null }, 10 * 60e3); listDrop.unref?.();
     }
     return inList(ip, list);
   } catch { return null }

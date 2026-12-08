@@ -1,11 +1,12 @@
 // Связь с уже установленным Xray: читаем его конфиг, правим только своих клиентов (email mp-*),
 // живые изменения — через API Xray (без перезапуска), постоянные — в config.json (переживут перезапуск)
 import { execFile } from 'node:child_process';
-import { readFileSync, writeFileSync, renameSync, copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, copyFileSync, existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { getSetting, setSetting } from './db.mjs';
+import { xrayApi } from './grpc.mjs';
 
 export const EMAIL = id => `mp-${id}`;
 export const MAIN_TAG = 'vsRAWtlsVISION';   // основной вход, как его называет установка (и autoXRAY); чужой вход Reality своим не считаем
@@ -36,6 +37,8 @@ export function encKeys(db) {
 export const hyMasq = (port) => ({ type: 'proxy', url: `http://127.0.0.1:${port}${H3_MARK}`, rewriteHost: false });
 // mp-N — люди, mpn-N — ноды (ходят сюда за людей, пришедших по мосту)
 // mp-N-x<выход><d|b> — тот же человек на подключении с выходом через прокси (exits.mjs), mpn-N-x… — нода с такими людьми
+// люди и их ключи на выходы (не ноды): их сверка по разнице может снять со входа
+const PERSON = /^mp-\d+(-x\d+[db])?$/;
 const isOurs = c => typeof c?.email === 'string' && /^mpn?-\d+(-x\d+[db])?$/.test(c.email);
 
 export class Xray {
@@ -43,8 +46,21 @@ export class Xray {
 
   read() { return JSON.parse(readFileSync(this.config, 'utf8')); }
 
-  // Какие входы есть и как к ним подключаться
-  detect(cfg = this.read()) {
+  // API Xray по gRPC: одно соединение на всё время (grpc.mjs). Не ответил — прежний путь через `xray api`
+  get g() { return this._g ||= xrayApi(this.api) }
+  async viaApi(fast, slow) { try { return await fast() } catch (e) { if (this.api && !/not found|не найден/i.test(e.message)) this.apiErr = e.message; return slow() } }
+
+  // Какие входы есть и как к ним подключаться. Без своего конфига — по файлу, разобранному один раз, пока файл не
+  // сменился: detect зовут на каждый запрос подписки и по нескольку раз на человека, а это чтение и разбор всего
+  // config.json, который растёт с числом людей (08.12.2026)
+  detect(cfg) {
+    if (cfg) return this.detectIn(cfg);
+    let k = '';
+    try { const st = statSync(this.config); k = st.mtimeMs + ':' + st.size + ':' + st.ino } catch {}
+    if (!k || this._dk !== k) { this._dv = this.detectIn(this.read()); this._dk = k }
+    return structuredClone(this._dv);
+  }
+  detectIn(cfg) {
     const out = { vision: null, hy2: null, xhttp: null, api: !!cfg.api?.listen || !!cfg.api?.tag, stats: !!cfg.stats };
     out.visionOld = (cfg.inbounds || []).some(i => i.tag === OLD_TAG);   // идёт мягкий переход на Reality
     for (const i of cfg.inbounds || []) {
@@ -174,24 +190,58 @@ export class Xray {
       return await this.run(['api', 'adu', `--server=${this.api}`, f]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
-  async removeClient(kind, email) { const d = this.detect()[kind]; return d ? this.run(['api', 'rmu', `--server=${this.api}`, `-tag=${d.tag}`, email]) : ''; }
+  async removeClient(kind, email) { const d = this.detect()[kind]; return d ? this.rmu(d.tag, [email]) : ''; }
+  // снять почты со входа: по gRPC по одной (нет такой — не ошибка), без API — одним вызовом `xray api rmu`
+  rmu(tag, emails) {
+    return this.viaApi(async () => { for (const e of emails) await this.g.removeUser(tag, e).catch((x) => { if (!/not found|не найден/i.test(x.message)) throw x }); return '' },
+      () => this.run(['api', 'rmu', `--server=${this.api}`, `-tag=${tag}`, ...emails]));
+  }
+  // почты людей на входе (для сверки по разнице); null — API не умеет или входа нет
+  async inboundEmails(tag) { try { return new Set(await this.g.inboundEmails(tag)) } catch { return null } }
 
   // keep — ключи на выходы, которые человеку ещё нужны: тогда снимаются только лишние, сам человек остаётся
   async removeUser(id, kinds, keep) {
     const d = this.detect(), out = [], emails = [...(keep ? [] : [EMAIL(id)]), ...this.staleKeys({ id }, keep || [])];
     if (!emails.length) return '';
-    for (const k of kinds) if (d[k]) out.push(await this.run(['api', 'rmu', `--server=${this.api}`, `-tag=${d[k].tag}`, ...emails]).catch(e => e.message));
-    if (kinds.includes('xhttp') && d.xhEnc) out.push(await this.run(['api', 'rmu', `--server=${this.api}`, `-tag=${ENC_TAG}`, ...emails]).catch(e => e.message));
+    for (const k of kinds) if (d[k]) out.push(await this.rmu(d[k].tag, emails).catch(e => e.message));
+    if (kinds.includes('xhttp') && d.xhEnc) out.push(await this.rmu(ENC_TAG, emails).catch(e => e.message));
     // человека сняли — он не должен остаться в переходном входе до ближайшего перезапуска
-    if (kinds.includes('vision') && d.visionOld) out.push(await this.run(['api', 'rmu', `--server=${this.api}`, `-tag=${OLD_TAG}`, ...emails]).catch(e => e.message));
+    if (kinds.includes('vision') && d.visionOld) out.push(await this.rmu(OLD_TAG, emails).catch(e => e.message));
     return out.join('\n');
+  }
+
+  // Полная сверка по разнице: у Xray спрашиваем, кто сейчас на каждом входе, добавляем недостающих и снимаем лишних.
+  // Раньше полная сверка добавляла каждого заново и снимала все варианты лишнего — по процессу `xray api` на шаг,
+  // сотни процессов на проход (08.12.2026). null — API не отдаёт список людей входа: сверять по-старому
+  async reconcile(active, kinds = ['vision', 'hy2', 'xhttp']) {
+    const d = this.detect(), tags = kinds.filter(k => d[k]).map(k => [k, d[k].tag]);
+    if (kinds.includes('xhttp') && d.xhttp && d.xhEnc) tags.push(['xhEnc', ENC_TAG]);
+    if (kinds.includes('vision') && d.vision && d.visionOld) tags.push(['visionOld', OLD_TAG]);
+    const have = {}, want = {};
+    for (const [k, tag] of tags) { const s = await this.inboundEmails(tag); if (!s) return null; have[k] = s; want[k] = new Set() }
+    const base = (k) => k === 'xhEnc' ? 'xhttp' : k === 'visionOld' ? 'vision' : k;
+    let added = 0, removed = 0;
+    for (const u of active) {
+      const mine = this.userKinds ? this.userKinds(u) : ['vision', 'hy2', 'xhttp'], emails = this.withKeys([u]).map(x => x.email || EMAIL(x.id)), miss = new Set();
+      for (const [k] of tags) if (mine.includes(base(k))) for (const e of emails) {
+        want[k].add(e);
+        if (!have[k].has(e) && k !== 'visionOld') miss.add(base(k));   // переходный вход получает людей из конфига
+      }
+      if (miss.size) { await this.addUser(u, [...miss]).catch(() => {}); added++ }
+    }
+    for (const [k, tag] of tags) {
+      const extra = [...have[k]].filter(e => PERSON.test(e) && !want[k].has(e));
+      if (extra.length) { await this.rmu(tag, extra).catch(() => {}); removed += extra.length }
+    }
+    return { added, removed };
   }
 
   // Трафик с прошлого опроса: { id: { up, down } }
   async takeTraffic() {
-    const so = await this.run(['api', 'statsquery', `--server=${this.api}`, '-pattern', 'user>>>mp-', '-reset']);
+    const stats = await this.viaApi(() => this.g.query('user>>>mp-', true),
+      async () => JSON.parse(await this.run(['api', 'statsquery', `--server=${this.api}`, '-pattern', 'user>>>mp-', '-reset']) || '{}').stat || []);
     const res = {};
-    for (const s of JSON.parse(so || '{}').stat || []) {
+    for (const s of stats) {
       const m = /^user>>>mp-(\d+)(?:-x\d+[db])?>>>traffic>>>(uplink|downlink)$/.exec(s.name); if (!m) continue;
       const r = res[m[1]] ||= { up: 0, down: 0 };
       r[m[2] === 'uplink' ? 'up' : 'down'] += Number(s.value || 0);
@@ -202,17 +252,21 @@ export class Xray {
   // Кто сейчас онлайн: { id: { ip: unix-время последней активности } }. Нужен statsUserOnline в policy (ensureApi)
   async online() {
     const res = {};
-    let all; try { all = JSON.parse(await this.run(['api', 'statsgetallonlineusers', `--server=${this.api}`]) || '{}').users || []; } catch { return res; }
+    // по gRPC: один список и по запросу на человека в одном соединении. Без API — прежний путь, процесс на человека
+    let grpc = true, all;
+    try { all = await this.g.onlineUsers() } catch { grpc = false; try { all = JSON.parse(await this.run(['api', 'statsgetallonlineusers', `--server=${this.api}`]) || '{}').users || []; } catch { return res; } }
     for (const name of all) {
       const m = /^user>>>(mp-(\d+)(?:-x\d+[db])?)>>>online$/.exec(name); if (!m) continue;
       const ips = res[m[2]] ||= {};
-      try { for (const [ip, t] of Object.entries(JSON.parse(await this.run(['api', 'statsonlineiplist', `--server=${this.api}`, '-email', m[1]]) || '{}').ips || {})) ips[ip] = Math.max(ips[ip] || 0, t); }
-      catch {}
+      try {
+        const got = grpc ? await this.g.onlineIps(name) : JSON.parse(await this.run(['api', 'statsonlineiplist', `--server=${this.api}`, '-email', m[1]]) || '{}').ips || {};
+        for (const [ip, t] of Object.entries(got)) ips[ip] = Math.max(ips[ip] || 0, t);
+      } catch {}
     }
     return res;
   }
 
-  async apiAlive() { try { await this.run(['api', 'statssys', `--server=${this.api}`], 4000); return true; } catch { return false; } }
+  async apiAlive() { try { await this.viaApi(() => this.g.sys(), () => this.run(['api', 'statssys', `--server=${this.api}`], 4000)); return true; } catch { return false; } }
 
   // Проверка клиентского конфига самим Xray
   async test(cfgObj) {

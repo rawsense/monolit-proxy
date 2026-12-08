@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { readFileSync, writeFileSync, existsSync, statSync, renameSync, rmSync } from 'node:fs';
 import { join, extname, normalize } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { openDb, now, token, newUuid, getSetting, setSetting, hashPassword, checkPassword, userState, nextReset } from './db.mjs';
+import { openDb, now, token, newUuid, getSetting, setSetting, hashPassword, checkPassword, userState, nextReset, tx } from './db.mjs';
 import { Xray, H3_MARK, encKeys } from './xray.mjs';
 import { AUTOXRAY_URL, parseAutoXray, hashOf, renderAll } from './template.mjs';
 import { createManager, PRESETS, agent, staleFwd, netsaveDue, alertPlan } from './manage.mjs';
@@ -160,18 +160,35 @@ function checkDevices(t) {
 let xrayDown = 0;   // сколько сверок подряд API Xray не отвечает
 async function awgSync(full, srv, wants) {
   if (typeof wants !== 'function') throw new Error('нет проверки, кому нужно подключение');
+  if (srv.conf && !srv.conf().on) return {};   // выключен: не перебирать людей (wants собирает подключения каждого)
   const t = now(), day = dayOf(t);
   const r = await srv.sync(users().filter(u => userState(u, t) === 'active' && wants(u)), { full });
-  for (const [id, v] of Object.entries(r.traffic)) {
-    db.prepare('UPDATE users SET up = up + ?, down = down + ?, last_active = ? WHERE id = ?').run(v.up, v.down, t, Number(id));
-    db.prepare('INSERT INTO traffic_daily (user_id, day, up, down) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, day) DO UPDATE SET up = up + excluded.up, down = down + excluded.down').run(Number(id), day, v.up, v.down);
-  }
+  const add = db.prepare('UPDATE users SET up = up + ?, down = down + ?, last_active = ? WHERE id = ?');
+  const addDay = db.prepare('INSERT INTO traffic_daily (user_id, day, up, down) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, day) DO UPDATE SET up = up + excluded.up, down = down + excluded.down');
+  tx(db, () => { for (const [id, v] of Object.entries(r.traffic)) { add.run(v.up, v.down, t, Number(id)); addDay.run(Number(id), day, v.up, v.down) } });
   return r.online;
 }
 
+// AmneziaWG и Lave — своей цепочкой, не в общей очереди: их запуск ждёт помощника до 15 минут, и всё это время стояли
+// сверка Xray, счёт трафика и правки людей в админке (08.12.2026). Сверка Xray берёт последний известный список «кто в сети»
+const side = { awg: {}, lave: {}, run: null, full: false };
+function sideSync(full) {
+  side.full ||= full;
+  if (side.run) return side.run;
+  side.run = (async () => {
+    do {
+      const f = side.full; side.full = false;
+      side.awg = await awgSync(f, awg, nodes.wantsAwg).catch(e => { log('awg:', e.message); return {} });
+      side.lave = await awgSync(f, lave, nodes.wantsLave).catch(e => { log('lave:', e.message); return {} });
+    } while (side.full);
+  })().finally(() => { side.run = null });
+  return side.run;
+}
+
+let diffWarned = false;
 async function sync({ full = false } = {}) {
-  const awgOnline = await awgSync(full, awg, nodes.wantsAwg).catch(e => { log('awg:', e.message); return {} });
-  const laveOnline = await awgSync(full, lave, nodes.wantsLave).catch(e => { log('lave:', e.message); return {} });
+  sideSync(full);
+  const awgOnline = side.awg, laveOnline = side.lave;
   try {
     xrayOk = await xray.apiAlive();
     if (!xrayOk) {
@@ -184,7 +201,7 @@ async function sync({ full = false } = {}) {
     const t = now(), traffic = await xray.takeTraffic(), day = dayOf(t);
     const add = db.prepare('UPDATE users SET up = up + ?, down = down + ?, last_active = ? WHERE id = ?');
     const addDay = db.prepare('INSERT INTO traffic_daily (user_id, day, up, down) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, day) DO UPDATE SET up = up + excluded.up, down = down + excluded.down');
-    for (const [id, v] of Object.entries(traffic)) if (v.up || v.down) { add.run(v.up, v.down, t, Number(id)); addDay.run(Number(id), day, v.up, v.down); }
+    tx(db, () => { for (const [id, v] of Object.entries(traffic)) if (v.up || v.down) { add.run(v.up, v.down, t, Number(id)); addDay.run(Number(id), day, v.up, v.down); } });
     // Месячный лимит: в день сброса счётчик с нуля, и человек снова активен
     for (const u of db.prepare("SELECT id, name, created_at FROM users WHERE period = 'month' AND reset_at > 0 AND reset_at <= ?").all(t)) {
       db.prepare('UPDATE users SET up = 0, down = 0, reset_at = ? WHERE id = ?').run(nextReset(u.created_at, t), u.id); log(`${u.name}: месячный трафик обнулён`);
@@ -197,11 +214,17 @@ async function sync({ full = false } = {}) {
     const all = users(), KINDS = ['vision', 'hy2', 'xhttp'], want = new Set(all.filter(u => userState(u, t) === 'active').map(u => u.id));
     const was = applied || new Set();
     if (full || !applied) {
+      // по разнице: у Xray спрашиваем, кто на входах, и правим только расхождение (xray.reconcile)
+      const r = await xray.reconcile(all.filter(u => want.has(u.id)), KINDS).catch(e => { log('сверка по разнице:', e.message); return null });
+      if (r && (r.added || r.removed)) log(`сверка: добавлено людей ${r.added}, снято записей ${r.removed}`);
+      if (!r && !diffWarned) { diffWarned = true; log('API Xray не отдаёт людей входа: полная сверка по-старому') }
+      if (!r) {
       for (const u of all) if (want.has(u.id)) await xray.addUser(u, nodes.userKinds(u)).catch(() => {});   // уже есть — Xray ответит ошибкой, это нормально
       // входы, которых нет в наборе человека: снять, чтобы старая подписка на них не работала
       for (const u of all) if (want.has(u.id)) { const off = KINDS.filter(k => !nodes.userKinds(u).includes(k)); if (off.length) await xray.removeUser(u.id, off) }
       for (const u of all) if (want.has(u.id)) await xray.removeUser(u.id, ['vision', 'hy2', 'xhttp'], nodes.userKeys(u));   // ключи на выходы, которые сняли
       for (const u of all) if (!want.has(u.id)) await xray.removeUser(u.id, ['vision', 'hy2', 'xhttp']);
+      }
       await nodes.ensureLinks();
     } else {
       for (const id of want) if (!was.has(id)) await xray.addUser(userById(id), nodes.userKinds(userById(id))).catch(e => log('adu', id, e.message));
@@ -223,7 +246,16 @@ async function sync({ full = false } = {}) {
 // Всё, что пишет config.json Xray (синхронизация и правки из админки), идёт по очереди
 let syncing = Promise.resolve();
 const queue = fn => { const p = syncing.then(fn); syncing = p.catch(() => {}); return p; };
-const queueSync = opts => queue(() => sync(opts));
+// Сверка, которая ещё ждёт в очереди, принимает и следующие просьбы: две правки подряд — одна сверка, а не две
+// полных одна за другой. Просьба о полной делает полной и ждущую (08.12.2026)
+let pendingSync = null;
+const queueSync = (opts = {}) => {
+  if (pendingSync) { if (opts.full) pendingSync.opts.full = true; return pendingSync.p }
+  const ps = { opts: { ...opts } };
+  ps.p = queue(() => { if (pendingSync === ps) pendingSync = null; return sync(ps.opts) });
+  pendingSync = ps;
+  return ps.p;
+};
 const watch = createWatch({ db, log, server: () => getSetting(db, 'server_name', 'monolit'), listen: () => ip2(), adminUrl: () => [`https://${getSetting(db, 'domain')}${ADMIN}/`, ...entries().map((e) => `Запасной вход: ${e.url}`)].join('\n') });
 const mgr = createManager({ db, xray, queue, log, activeUsers: () => users().filter(u => userState(u) === 'active'), onRestart: () => { queueSync({ full: true }); reconcile(); } });
 
@@ -564,6 +596,7 @@ async function adminApi(req, res, path) {
   if (path === '/api/login' && req.method === 'POST') {
     // 5 неудачных попыток — пауза 10 минут от последней. Счёт сбрасывается сам через 10 минут без ошибок
     const ip = ipOf(req); let f = fails.get(ip) || { n: 0, t: 0 };
+    if (fails.size > 1000) for (const [k, v] of fails) if (now() - v.t >= LOGIN_PAUSE) fails.delete(k);   // перебор с многих адресов не копится в памяти
     if (now() - f.t >= LOGIN_PAUSE) f = { n: 0, t: 0 };
     if (f.n >= LOGIN_TRIES) return json(res, 429, { error: 'Слишком много попыток', wait: LOGIN_PAUSE - (now() - f.t) });
     const { login, password } = await readBody(req);
@@ -630,7 +663,7 @@ async function adminApi(req, res, path) {
   }
   if (m && !m[2] && req.method === 'DELETE') {
     const id = Number(m[1]); await xray.removeUser(id, ['vision', 'hy2', 'xhttp']);
-    db.prepare('DELETE FROM users WHERE id = ?').run(id); db.prepare('DELETE FROM traffic_daily WHERE user_id = ?').run(id); applied?.delete(id); await queueSync({ full: false }); return json(res, 200, {});
+    db.prepare('DELETE FROM users WHERE id = ?').run(id); db.prepare('DELETE FROM traffic_daily WHERE user_id = ?').run(id); applied?.delete(id); clog.remove(id); await queueSync({ full: false }); return json(res, 200, {});
   }
   if (path === '/api/settings' && req.method === 'PATCH') {
     const b = await readBody(req);

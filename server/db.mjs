@@ -2,10 +2,21 @@
 import { DatabaseSync } from 'node:sqlite';
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 
+// tx: всё внутри fn одной транзакцией — одна запись на диск вместо записи на каждую строку. fn синхронная: между
+// BEGIN и COMMIT не должно быть await, иначе в транзакцию попадут чужие записи
+export function tx(db, fn) {
+  if (db.isTransaction) return fn();
+  db.exec('BEGIN');
+  try { const r = fn(); db.exec('COMMIT'); return r } catch (e) { try { db.exec('ROLLBACK') } catch {} throw e }
+}
+
 export function openDb(file) {
   const db = new DatabaseSync(file);
   db.exec(`
     PRAGMA journal_mode = WAL;
+    -- с WAL это безопасно: при сбое питания теряется последняя доля секунды записей, база не портится. FULL ждал
+    -- записи на диск на каждую строку счёта трафика (08.12.2026)
+    PRAGMA synchronous = NORMAL;
     CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
@@ -41,6 +52,8 @@ export function openDb(file) {
       down INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (user_id, day)
     );
+    -- графики и уборка старых дней ищут по дню без человека
+    CREATE INDEX IF NOT EXISTS traffic_daily_day ON traffic_daily(day);
   `);
   // Новые поля пользователя: базы прошлых версий дополняем
   const have = new Set(db.prepare('PRAGMA table_info(users)').all().map((c) => c.name));

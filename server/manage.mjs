@@ -22,13 +22,13 @@ const IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
 export function agent(line, timeout = 30000) {
   return new Promise((ok) => {
     let out = '', done = false;
-    const fin = (code, text) => { if (done) return; done = true; s.destroy(); ok({ code, out: text.trim() }) };
+    const fin = (code, text) => { if (done) return; done = true; clearTimeout(t); s.destroy(); ok({ code, out: text.trim() }) };
     const s = createConnection(SOCK, () => s.write(line + '\n'));
     s.setEncoding('utf8');
     s.on('data', (c) => { out += c });
     s.on('end', () => { const m = /\n?__EXIT (\d+)\s*$/.exec(out); fin(m ? Number(m[1]) : 1, m ? out.slice(0, m.index) : out) });
     s.on('error', (e) => fin(-1, e.code === 'ENOENT' || e.code === 'ECONNREFUSED' ? 'Помощник monolit на сервере не отвечает. Обновите установку: install.sh --reconfigure' : e.message));
-    setTimeout(() => fin(-1, 'Помощник не ответил за ' + Math.round(timeout / 1000) + ' с'), timeout);
+    const t = setTimeout(() => fin(-1, 'Помощник не ответил за ' + Math.round(timeout / 1000) + ' с'), timeout);
   });
 }
 

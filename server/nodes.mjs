@@ -11,7 +11,7 @@
 import { createHash, generateKeyPairSync, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
-import { now, token, newUuid, getSetting, userState } from './db.mjs';
+import { now, token, newUuid, getSetting, userState, tx } from './db.mjs';
 import { encPath, encKeys, ENC_FLOW } from './xray.mjs';
 import { renderOne } from './template.mjs';
 
@@ -490,8 +490,10 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
       const r = sum[m[1]] ||= { up: 0, down: 0 }; r[m[2] === 'uplink' ? 'up' : 'down'] += Number(s.value || 0);
     }
     let bytes = 0;
-    for (const [id, v] of Object.entries(sum)) if (v.up || v.down) { addUp.run(v.up, v.down, t, Number(id)); addDay.run(Number(id), day, v.up, v.down); bytes += v.up + v.down }
-    if (bytes) addNode.run(n.id, day, bytes);
+    tx(db, () => {
+      for (const [id, v] of Object.entries(sum)) if (v.up || v.down) { addUp.run(v.up, v.down, t, Number(id)); addDay.run(Number(id), day, v.up, v.down); bytes += v.up + v.down }
+      if (bytes) addNode.run(n.id, day, bytes);
+    });
     const ips = {};
     for (const [email, v] of Object.entries(b.ips || {})) { const m = /^mp-(\d+)(?:-\d+)?$/.exec(email); if (m) Object.assign(ips[m[1]] ||= {}, v?.ips || {}) }
     online.set(n.id, { at: t, ips });
