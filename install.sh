@@ -513,6 +513,21 @@ if [ "$NEED_APPLY" = 1 ]; then
   MP_APPLY_SIG=$SIG
 fi
 
+# Локации monolit по шаблону этой версии: полная сборка выше идёт только при смене настроек, и правка шаблона до
+# работающих серверов не доходила. Файл переписывается, только если текст другой; nginx не принял — файл из бэкапа
+# этого запуска и reload, обновление идёт дальше
+if [ "$MODE" != existing ] && [ "$NEED_APPLY" = 0 ] && has_nginx && [ -f /etc/nginx/monolit.conf ]; then
+  R=$(node_in -v /etc/nginx:/etc/nginx monolit-proxy node /app/server/init.mjs inc --port "$PORT" --admin-path "$MP_ADMIN_PATH" \
+    --xhttp-port "${XPORT:-0}" --xhttp-path "$XPATH" 2>>"$LOG") || R=fail
+  if [ "$R" = changed ]; then
+    if nginx -t >>"$LOG" 2>&1 && systemctl reload nginx; then ok "Локации nginx обновлены"
+    else
+      tar xzf "$BK/nginx-$STAMP-before-monolit.tgz" -C / etc/nginx/monolit.conf; systemctl reload nginx
+      warn "nginx не принял новые локации, вернул как было (подробности в $LOG)"
+    fi
+  fi
+fi
+
 # Порт 80 доменов VPN: на нём выпуск сертификата и перевод на https, как у обычного сайта. При каждом запуске, и при
 # обновлении тоже: чужие блоки с этими именами (заглушки других установщиков) убираются, их файлы — в бэкапы.
 # Не получилось — nginx как был, установка идёт дальше: порт 80 не повод срывать обновление

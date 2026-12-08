@@ -39,6 +39,24 @@ test('сайт Reality пишется установкой и не считае�
   assert.equal(run('tlssite', '--domain', 'vpn.example.ru', '--port', '7380', '--cert', '', '--key', '').status, 3);   // без сертификата Reality не включить
 });
 
+test('локации по новому шаблону: файл переписывается только при другом тексте, без файла — ничего', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mp-inc-')).replace(/\\/g, '/');
+  const run = (...a) => spawnSync(process.execPath, [join(ROOT, 'server', 'init.mjs'), 'inc', ...a], { encoding: 'utf8', env: { ...process.env, MP_NGINX_DIR: dir } });
+  const args = ['--port', '7380', '--admin-path', 'adm1', '--xhttp-port', '3333', '--xhttp-path', 'xp1'];
+  assert.equal(run(...args).stdout.trim(), 'none');   // локаций нет — это не обновление, а установка: её делает apply
+  writeFileSync(join(dir, 'monolit.conf'), 'location ^~ /s/ { old }\n');
+  assert.equal(run(...args).stdout.trim(), 'changed');
+  const t = readFileSync(join(dir, 'monolit.conf'), 'utf8');
+  assert.match(t, /location \^~ \/adm1\//);
+  assert.match(t, /client_max_body_size 4m/);
+  assert.match(t, /grpc_pass grpc:\/\/127\.0\.0\.1:3333;/);
+  assert.equal(run(...args).stdout.trim(), 'same');
+  assert.equal(run('--port', '7380', '--admin-path', 'adm1').stdout.trim(), 'changed');
+  assert.doesNotMatch(readFileSync(join(dir, 'monolit.conf'), 'utf8'), /grpc_pass/);   // XHTTP выключен — локации нет
+  assert.equal(run('--port', '7380').status, 1);
+  rmSync(dir, { recursive: true, force: true });
+});
+
 test('основной вход Reality узнаётся по своему тегу, чужой вход Reality своим не считается', () => {
   const x = new Xray({});
   const ib = (tag, security) => ({ tag, listen: '0.0.0.0', port: 443, protocol: 'vless', streamSettings: { network: 'raw', security } });

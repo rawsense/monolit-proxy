@@ -49,6 +49,19 @@ if (cmd === 'http80') {
   console.log(r.changed ? 'changed' : 'same'); process.exit(0);
 }
 
+// Локации по текущему шаблону. Полная сборка (apply) идёт только при смене настроек установки, и правка шаблона
+// в новой версии до старых серверов не доходила. Установщик зовёт это при каждом обновлении: файл переписывается,
+// только если текст другой, проверку nginx и откат делает установщик (08.12.2026)
+if (cmd === 'inc') {
+  const admin = arg('admin-path'), xhttpPort = Number(arg('xhttp-port', '0'));
+  if (!admin) fail('Нужен --admin-path');
+  if (!existsSync(INC)) { console.log('none'); process.exit(0) }
+  const t = incText({ port: arg('port', '7380'), admin, xhttpPath: xhttpPort ? arg('xhttp-path') : '', xhttpPort });
+  if (readFileSync(INC, 'utf8') === t) { console.log('same'); process.exit(0) }
+  writeFileSync(INC, t);
+  console.log('changed'); process.exit(0);
+}
+
 if (cmd === 'include') {
   const domain = arg('domain'), port = arg('port', '7380'), admin = arg('admin-path');
   if (!domain || !admin) fail('Нужны --domain и --admin-path');
