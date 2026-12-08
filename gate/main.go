@@ -305,6 +305,21 @@ type upstream struct {
 	line string // строка PROXY с адресом человека, если она уже известна (вход по TCP)
 }
 
+// upstreamIdle: сколько простаивающее соединение к Xray или веб-серверу живёт после того, как по нему прошёл последний
+// поток. Когда человек уходит, ворота закрывают его связи (closeIdle), но поток в этот миг ещё догорает, соединение
+// занято и пропускается. Без срока простоя оно оставалось навсегда: на second за 8 часов 678 соединений к входу XHTTP
+// (08.12.2026)
+var upstreamIdle = 30 * time.Second
+
+// closeIdle: человек ушёл — закрыть его простаивающие связи со всеми входами и веб-сервером
+func (u *upstream) closeIdle() {
+	for _, t := range []*http2.Transport{u.t, u.t2, u.s} {
+		if t != nil {
+			t.CloseIdleConnections()
+		}
+	}
+}
+
 func (u *upstream) proxyLine(remote, local net.Addr) string {
 	if u.line != "" {
 		return u.line
@@ -316,7 +331,8 @@ func (u *upstream) proxyLine(remote, local net.Addr) string {
 func (u *upstream) page(cfg *config, remote, local net.Addr) *http2.Transport {
 	u.site.Do(func() {
 		u.s = &http2.Transport{
-			AllowHTTP: true,
+			IdleConnTimeout: upstreamIdle,
+			AllowHTTP:       true,
 			DialTLSContext: func(ctx context.Context, _, _ string, _ *tls.Config) (net.Conn, error) {
 				c, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "unix", cfg.PageSock)
 				if err != nil {
@@ -349,7 +365,8 @@ func (u *upstream) transport(cfg *config, remote, local net.Addr, second bool) *
 	once.Do(func() {
 		network, addr, _ := strings.Cut(tunnel, ":")
 		*t = &http2.Transport{
-			AllowHTTP: true, // вход Xray на локальном сокете — HTTP/2 без TLS
+			IdleConnTimeout: upstreamIdle,
+			AllowHTTP:       true, // вход Xray на локальном сокете — HTTP/2 без TLS
 			DialTLSContext: func(ctx context.Context, _, _ string, _ *tls.Config) (net.Conn, error) {
 				c, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, addr)
 				if err != nil {
@@ -586,12 +603,7 @@ func main() {
 			u := &upstream{sni: c.ConnectionState().TLS.ServerName}
 			go func() { // человек ушёл — связи с Xray и веб-сервером закрыть
 				<-c.Context().Done()
-				if u.t != nil {
-					u.t.CloseIdleConnections()
-				}
-				if u.s != nil {
-					u.s.CloseIdleConnections()
-				}
+				u.closeIdle()
 			}()
 			return context.WithValue(context.WithValue(ctx, connKey{}, u), http.LocalAddrContextKey, c.LocalAddr())
 		},
@@ -667,11 +679,7 @@ func serveH2(cfg *config, handler http.Handler) {
 				}
 				u.line = line
 			}
-			defer func() {
-				if u.t != nil {
-					u.t.CloseIdleConnections()
-				}
-			}()
+			defer u.closeIdle()
 			h2s.ServeConn(c, &http2.ServeConnOpts{Context: context.WithValue(context.Background(), connKey{}, u), Handler: handler})
 		}()
 	}

@@ -117,6 +117,9 @@ func (w *padWriter) Read(p []byte) (int, error) {
 	}
 	var frame []byte
 	select {
+	case <-w.done: // закрыли посреди ожидания: насос уже вышел. В клиенте без этого Read висел вечно (08.12.2026);
+		// здесь Read и Close идут друг за другом, но держим код одинаковым
+		return 0, io.ErrClosedPipe
 	case c := <-w.ch:
 		if len(c.b) == 0 {
 			w.err = c.err
