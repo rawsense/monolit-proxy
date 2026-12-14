@@ -97,6 +97,26 @@ test('на основном сервере: Basalt идёт на домен се
   assert.equal(s.nodes.render(TPL, u, s.srv, { basalt: true }).some((x) => x.remarks === 'Швеция'), false);
 });
 
+test('на основном сервере: Basalt в наборе получает ключ и правило выхода через назначенный прокси', () => {
+  const s = setup(), exits = createExits({ db: s.db, log: () => {} });
+  exits.migrate();
+  Object.assign(s.srv, { basalt: { port: 443 }, xhttpPath: 'mainpath' });
+  const kit = s.db.prepare('SELECT id FROM kits LIMIT 1').get().id;
+  s.db.prepare("INSERT INTO kit_lines (kit_id, pos, name, out, via, proto) VALUES (?, 9, 'proxy', 0, 0, 'basalt')").run(kit);
+  s.db.prepare("INSERT INTO exits (id, name, host, port, udp, created_at) VALUES (1, 'x', '198.51.100.1', 1080, 1, 0)").run();
+  s.db.prepare('UPDATE users SET exit_id = 1, exit_fail = ? WHERE id = 1').run('direct');
+  const u = s.users()[0];
+  // ключ на выход есть и в конфиге Xray, и в подписке
+  assert.deepEqual(s.nodes.userKeys(u).map((k) => k.email), ['mp-1-x1d']);
+  const rendered = s.nodes.render(TPL, u, s.srv, { basalt: true }).find((x) => x.remarks === 'proxy');
+  assert.equal(rendered.outbounds[0].settings.vnext[0].users[0].id, s.nodes.userKeys(u)[0].uuid);
+  // и на этот ключ есть правило выхода: без него Xray пускал Basalt напрямую
+  const groups = s.nodes.exitGroups();
+  assert.deepEqual(groups.map((g) => [g.users, g.exit]), [[['mp-1-x1d'], { id: 1, fail: 'direct', udp: true }]]);
+  const cfg = exits.parts({ outbounds: [{ tag: 'direct', protocol: 'freedom' }, { tag: 'block', protocol: 'blackhole' }], routing: { rules: [] }, api: { services: ['HandlerService'] } }, groups);
+  assert.ok(cfg.routing.rules.some((r) => r.balancerTag === 'mp-x1-d' && r.user?.includes('mp-1-x1d')));
+});
+
 // Запасной путь Basalt по TCP идёт через ворота ноды (набивку первых пакетов снимают они), но только когда агент
 // сказал, что её ворота это умеют: иначе клиенты XHTTP, пришедшие через Reality, упёрлись бы в сокет, которого нет
 test('нода: Reality отдаёт клиентов XHTTP воротам, когда ворота свежие; клиенту сказано про набивку на обоих путях', () => {

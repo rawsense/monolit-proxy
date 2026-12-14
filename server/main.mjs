@@ -85,7 +85,7 @@ xray.userKeys = nodes.userKeys;
 xray.userKinds = nodes.userKinds;
 xray.allKeys = () => exits.all().flatMap(x => [`x${x.id}d`, `x${x.id}b`]);
 // Выходы через прокси: в каждый конфиг, который пишет админка, — свои выходы, балансировщики и правила
-xray.extra = cfg => exits.parts(cfg, nodes.exitGroups(xray.detect(cfg)), {
+xray.extra = cfg => exits.parts(cfg, nodes.exitGroups(), {
   direct: (cfg.outbounds || []).find(o => o.protocol === 'freedom')?.tag || 'direct',
   block: (cfg.outbounds || []).find(o => o.protocol === 'blackhole')?.tag || 'block' });
 

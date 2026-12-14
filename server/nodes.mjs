@@ -237,7 +237,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
   // Ключи выходов, которые нужны человеку на входах этого сервера
   const userKeys = (u) => [...new Set(forUser(u).filter((l) => !entry(l) && !WG(l.proto)).map((l) => exits.key(exits.eff(u, l))).filter(Boolean))].map((k) => keyed(u, k));
   // Выходы на этом сервере: люди на его входах и люди, пришедшие по мосту
-  function exitGroups(d = xray.detect()) {
+  function exitGroups() {
     const t = now(), g = new Map(), add = (users, inboundTag, e) => { const k = exits.key(e) + '|' + (inboundTag || ''); (g.get(k) || g.set(k, { users: [], inboundTag, exit: e }).get(k)).users.push(...users) };
     const lines = linesOn().filter((l) => usable(l)), byKit = new Map();
     for (const l of lines) byKit.set(l.kit_id, (byKit.get(l.kit_id) || []).concat(l));
@@ -245,7 +245,7 @@ export function createNodes({ db, xray, log, dayOf, server, users, awg, lave, ex
       if (userState(u, t) !== 'active') continue;
       const seen = new Set();
       for (const l of byKit.get(kitOf(u).id) || []) {
-        const e = exits.eff(u, l), k = exits.key(e); if (!e || entry(l) || !d[l.proto] || seen.has(k)) continue;
+        const e = exits.eff(u, l), k = exits.key(e); if (!e || entry(l) || seen.has(k)) continue;
         seen.add(k); add([`mp-${u.id}-${k}`], '', e);
       }
     }
